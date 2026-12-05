@@ -111,6 +111,27 @@ Result lv_game_debug_open(LvGameDebug *debug, u64 process_id, u64 program_id) {
     return rc;
 }
 
+static Result read_chunked_yield(LvGameDebug *debug, u64 address, size_t size, void *out) {
+    enum { DebugChunkBytes = 0x100000u };
+    size_t done = 0;
+    while (done < size) {
+        size_t chunk = size - done;
+        if (chunk > DebugChunkBytes) chunk = DebugChunkBytes;
+        Result rc = debug->status;
+        if (R_FAILED(rc)) return rc;
+        if (debug->handle == INVALID_HANDLE) return bad_input();
+        rc = svcReadDebugProcessMemory((u8 *)out + done, debug->handle, address + done, chunk);
+        if (R_FAILED(rc)) return rc;
+        done += chunk;
+        if (done < size) {
+            mutexUnlock(&debug->lock);
+            svcSleepThread(0);
+            mutexLock(&debug->lock);
+        }
+    }
+    return 0;
+}
+
 Result lv_game_debug_read(LvGameDebug *debug, u64 address, size_t size, void *out) {
     mutexLock(&debug->lock);
     Result rc = debug->status;
@@ -124,13 +145,15 @@ Result lv_game_debug_read(LvGameDebug *debug, u64 address, size_t size, void *ou
             }
         }
         if (hit != 0xFF) {
-            rc = svcReadDebugProcessMemory(out, debug->handle, address, size);
+            rc = read_chunked_yield(debug, address, size, out);
             if (R_SUCCEEDED(rc)) {
                 mutexUnlock(&debug->lock);
                 return rc;
             }
-            debug->regions[hit] = debug->regions[--debug->region_count];
-            if (debug->region_next >= debug->region_count) debug->region_next = 0;
+            if (hit < debug->region_count) {
+                debug->regions[hit] = debug->regions[--debug->region_count];
+                if (debug->region_next >= debug->region_count) debug->region_next = 0;
+            }
         }
         MemoryInfo region;
         u32 page = 0;
@@ -141,7 +164,7 @@ Result lv_game_debug_read(LvGameDebug *debug, u64 address, size_t size, void *ou
                 size > region.size - (address - region.addr)) {
                 rc = bad_input();
             } else {
-                rc = svcReadDebugProcessMemory(out, debug->handle, address, size);
+                rc = read_chunked_yield(debug, address, size, out);
                 if (R_SUCCEEDED(rc)) {
                     u64 start = region.addr;
                     u64 end = region.addr + region.size;

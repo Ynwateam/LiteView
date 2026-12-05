@@ -1173,17 +1173,22 @@ Result lv_nvenc_encode_idr(LvNvenc *enc, uint8_t *out_au, uint32_t out_cap,
 }
 
 static size_t find_annexb_sc(const uint8_t *buf, size_t len, size_t from, size_t *sc_len) {
-    for (size_t i = from; i + 3u <= len; i++) {
-        if (buf[i] == 0 && buf[i + 1] == 0) {
-            if (buf[i + 2] == 1) {
+    size_t i = from;
+    while (i + 3u <= len) {
+        const uint8_t *z = (const uint8_t *)memchr(buf + i, 0, len - 2u - i);
+        if (!z) break;
+        size_t p = (size_t)(z - buf);
+        if (buf[p + 1u] == 0u) {
+            if (buf[p + 2u] == 1u) {
                 if (sc_len) *sc_len = 3u;
-                return i;
+                return p;
             }
-            if (i + 4u <= len && buf[i + 2] == 0 && buf[i + 3] == 1) {
+            if (p + 3u < len && buf[p + 2u] == 0u && buf[p + 3u] == 1u) {
                 if (sc_len) *sc_len = 4u;
-                return i;
+                return p;
             }
         }
+        i = p + 1u;
     }
     if (sc_len) *sc_len = 0u;
     return len;
