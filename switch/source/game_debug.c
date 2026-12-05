@@ -115,6 +115,23 @@ Result lv_game_debug_read(LvGameDebug *debug, u64 address, size_t size, void *ou
     mutexLock(&debug->lock);
     Result rc = debug->status;
     if (R_SUCCEEDED(rc) && debug->handle != INVALID_HANDLE) {
+        u8 hit = 0xFF;
+        for (u8 i = 0; i < debug->region_count; i++) {
+            const LvGameDebugRegion *r = &debug->regions[i];
+            if (address >= r->start && address < r->end && size <= (size_t)(r->end - address)) {
+                hit = i;
+                break;
+            }
+        }
+        if (hit != 0xFF) {
+            rc = svcReadDebugProcessMemory(out, debug->handle, address, size);
+            if (R_SUCCEEDED(rc)) {
+                mutexUnlock(&debug->lock);
+                return rc;
+            }
+            debug->regions[hit] = debug->regions[--debug->region_count];
+            if (debug->region_next >= debug->region_count) debug->region_next = 0;
+        }
         MemoryInfo region;
         u32 page = 0;
         rc = svcQueryDebugProcessMemory(&region, &page, debug->handle, address);
@@ -125,6 +142,23 @@ Result lv_game_debug_read(LvGameDebug *debug, u64 address, size_t size, void *ou
                 rc = bad_input();
             } else {
                 rc = svcReadDebugProcessMemory(out, debug->handle, address, size);
+                if (R_SUCCEEDED(rc)) {
+                    u64 start = region.addr;
+                    u64 end = region.addr + region.size;
+                    bool exists = false;
+                    for (u8 i = 0; i < debug->region_count; i++) {
+                        if (debug->regions[i].start == start && debug->regions[i].end == end) {
+                            exists = true;
+                            break;
+                        }
+                    }
+                    if (!exists) {
+                        u8 slot = (debug->region_count < 4) ? debug->region_count++ : debug->region_next;
+                        debug->regions[slot].start = start;
+                        debug->regions[slot].end = end;
+                        if (debug->region_count == 4) debug->region_next = (u8)((slot + 1u) & 3u);
+                    }
+                }
             }
         }
     } else if (R_SUCCEEDED(rc)) {

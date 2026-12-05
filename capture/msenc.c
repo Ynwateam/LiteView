@@ -426,7 +426,7 @@ static uint32_t prepare_enc_ctrl(uint32_t enc_w, uint32_t enc_h, uint32_t aligne
 
     slice->num_mb = num_mb;
     slice->qp_avr = qp;
-    slice->qp_slice_min = 4;
+    slice->qp_slice_min = 10;
     slice->qp_slice_max = 51;
     slice->force_intra = p_frame ? 0u : 1u;
 
@@ -1305,7 +1305,8 @@ Result lv_nvenc_encode_avcc(LvNvenc *enc, uint8_t *out_avcc, uint32_t out_cap,
     uint32_t target_frame_bytes = (enc->bitrate_mbps * 1000000u) / (8u * fps);
     uint32_t spike_limit = want_idr ? (target_frame_bytes * 3u) : (target_frame_bytes * 2u);
     if (bs_len > spike_limit && enc->qp < 42u) {
-        enc->qp++;
+        uint32_t step = (bs_len > spike_limit * 2u) ? 3u : 2u;
+        enc->qp = (enc->qp + step > 42u) ? 42u : (enc->qp + step);
         enc->rc_win_tick = now_tick;
         enc->rc_win_bytes = 0;
         enc->rc_win_frames = 0;

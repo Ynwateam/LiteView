@@ -1183,28 +1183,34 @@ static LVColorParams colorParamsForBuffer(CVPixelBufferRef p, int h, BOOL oled, 
             ultraIn = _ultra1080;
         }
 
-        BOOL continuous = _historyValid && frame.seq == _historySeq + 1;
-        id<MTLTexture> prevHist = _historyTex[_historyIdx];
-        id<MTLTexture> nextHist = _historyTex[_historyIdx ^ 1];
+        BOOL needTAA = (w < targetW || h < targetH);
+        BOOL continuous = needTAA && _historyValid && frame.seq == _historySeq + 1;
         LVColorParams cp = colorParamsForBuffer(pixels, h, oled, continuous, _framePhase);
-        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
-        [enc setTexture:ultraIn atIndex:0];
-        [enc setTexture:prevHist atIndex:1];
-        [enc setTexture:nextHist atIndex:2];
-        [enc setBytes:&cp length:sizeof(cp) atIndex:0];
-        dispatch2D(enc, _psoUltraTAARGBA, targetW, targetH);
-        [enc endEncoding];
+        id<MTLTexture> rcasIn = ultraIn;
+        if (needTAA) {
+            id<MTLTexture> prevHist = _historyTex[_historyIdx];
+            id<MTLTexture> nextHist = _historyTex[_historyIdx ^ 1];
+            id<MTLComputeCommandEncoder> taaEnc = [cb computeCommandEncoder];
+            [taaEnc setTexture:ultraIn atIndex:0];
+            [taaEnc setTexture:prevHist atIndex:1];
+            [taaEnc setTexture:nextHist atIndex:2];
+            [taaEnc setBytes:&cp length:sizeof(cp) atIndex:0];
+            dispatch2D(taaEnc, _psoUltraTAARGBA, targetW, targetH);
+            [taaEnc endEncoding];
+            rcasIn = nextHist;
+            _historyIdx ^= 1;
+            _historyValid = YES;
+            _historySeq = frame.seq;
+        } else {
+            _historyValid = NO;
+        }
 
-        enc = [cb computeCommandEncoder];
-        [enc setTexture:nextHist atIndex:0];
+        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+        [enc setTexture:rcasIn atIndex:0];
         [enc setTexture:_frame1080 atIndex:1];
         [enc setBytes:&cp length:sizeof(cp) atIndex:0];
         dispatch2D(enc, _psoUltraRCAS, targetW, targetH);
         [enc endEncoding];
-
-        _historyIdx ^= 1;
-        _historyValid = YES;
-        _historySeq = frame.seq;
         presentTex = _frame1080;
 
         NSString *smaaTag = smaa ? @" + SMAA" : @"";

@@ -9,13 +9,13 @@
 #import "Input.h"
 #import "Screen.h"
 #import "Stream.h"
-#import <pthread.h>
 #import <stdatomic.h>
 
 static NSString *const LVMouseSensitivityKey = @"mouseSensitivityPercent";
 
 enum {
     LVSoundCapacityFrames = 32768,
+    LVSoundCapacityMask = LVSoundCapacityFrames - 1,
     LVSoundPrebufferFrames = 1536,
     LVSoundHighWaterFrames = 4096,
     LVSoundTrimTargetFrames = 2048,
@@ -26,24 +26,25 @@ enum {
 - (void)play:(NSData *)pcm;
 - (void)stop;
 @property(copy) NSString *issue;
+@property(nonatomic) BOOL muted;
 @end
 @implementation LVSound {
     AVAudioEngine *_engine;
     AVAudioSourceNode *_source;
     AVAudioFormat *_format;
-    pthread_mutex_t _lock;
     int16_t *_ring;
-    NSUInteger _readPos;
-    NSUInteger _writePos;
-    NSUInteger _count;
+    _Atomic NSUInteger _readPos;
+    _Atomic NSUInteger _writePos;
+    _Atomic BOOL _muted;
     BOOL _prebuffering;
+    BOOL _wasMuted;
     NSUInteger _fadeIn;
-    BOOL _lockReady;
 }
 - (instancetype)init {
     if ((self = [super init])) {
-        pthread_mutex_init(&_lock, NULL);
-        _lockReady = YES;
+        atomic_init(&_readPos, 0);
+        atomic_init(&_writePos, 0);
+        atomic_init(&_muted, NO);
         _ring = calloc((size_t)LVSoundCapacityFrames * 2, sizeof(int16_t));
         _prebuffering = YES;
     }
@@ -51,22 +52,25 @@ enum {
 }
 - (void)dealloc {
     [self stop];
-    if (_lockReady) pthread_mutex_destroy(&_lock);
     free(_ring);
     _ring = NULL;
+}
+- (BOOL)muted {
+    return atomic_load_explicit(&_muted, memory_order_relaxed);
+}
+- (void)setMuted:(BOOL)muted {
+    atomic_store_explicit(&_muted, muted, memory_order_relaxed);
 }
 - (void)stop {
     if (_source && _engine) [_engine detachNode:_source];
     _source = nil;
     [_engine stop];
     _engine = nil;
-    if (_lockReady) {
-        pthread_mutex_lock(&_lock);
-        _readPos = _writePos = _count = 0;
-        _prebuffering = YES;
-        _fadeIn = 0;
-        pthread_mutex_unlock(&_lock);
-    }
+    atomic_store_explicit(&_readPos, 0, memory_order_relaxed);
+    atomic_store_explicit(&_writePos, 0, memory_order_relaxed);
+    _prebuffering = YES;
+    _wasMuted = NO;
+    _fadeIn = 0;
 }
 - (void)play:(NSData *)pcm {
     if (_issue || !_ring) return;
@@ -86,10 +90,18 @@ enum {
                 *isSilence = YES;
                 return noErr;
             }
-            pthread_mutex_lock(&s->_lock);
+            NSUInteger w = atomic_load_explicit(&s->_writePos, memory_order_acquire);
+            NSUInteger r = atomic_load_explicit(&s->_readPos, memory_order_relaxed);
+            NSUInteger avail = w - r;
+            if (avail > LVSoundHighWaterFrames) {
+                NSUInteger drop = avail - LVSoundTrimTargetFrames;
+                r += drop;
+                avail -= drop;
+                s->_fadeIn = LVSoundFadeFrames;
+            }
             if (s->_prebuffering) {
-                if (s->_count < LVSoundPrebufferFrames) {
-                    pthread_mutex_unlock(&s->_lock);
+                if (avail < LVSoundPrebufferFrames) {
+                    atomic_store_explicit(&s->_readPos, r, memory_order_release);
                     memset(outL, 0, frameCount * sizeof(float));
                     memset(outR, 0, frameCount * sizeof(float));
                     *isSilence = YES;
@@ -98,9 +110,21 @@ enum {
                 s->_prebuffering = NO;
                 s->_fadeIn = LVSoundFadeFrames;
             }
-            NSUInteger avail = s->_count;
             NSUInteger take = MIN((NSUInteger)frameCount, avail);
-            NSUInteger r = s->_readPos;
+            if (atomic_load_explicit(&s->_muted, memory_order_relaxed)) {
+                r += take;
+                s->_wasMuted = YES;
+                if (take < frameCount) s->_prebuffering = YES;
+                atomic_store_explicit(&s->_readPos, r, memory_order_release);
+                memset(outL, 0, frameCount * sizeof(float));
+                memset(outR, 0, frameCount * sizeof(float));
+                *isSilence = YES;
+                return noErr;
+            }
+            if (s->_wasMuted) {
+                s->_wasMuted = NO;
+                s->_fadeIn = LVSoundFadeFrames;
+            }
             const int16_t *ring = s->_ring;
             for (NSUInteger i = 0; i < take; i++) {
                 float gain = 1.0f;
@@ -108,13 +132,12 @@ enum {
                     gain = (float)(LVSoundFadeFrames - s->_fadeIn + 1) / (float)LVSoundFadeFrames;
                     s->_fadeIn--;
                 }
-                NSUInteger idx = r * 2;
+                NSUInteger idx = ((r + i) & LVSoundCapacityMask) * 2;
                 outL[i] = (ring[idx] / 32768.0f) * gain;
                 outR[i] = (ring[idx + 1] / 32768.0f) * gain;
-                r = (r + 1) % LVSoundCapacityFrames;
             }
-            s->_readPos = r;
-            s->_count -= take;
+            r += take;
+            atomic_store_explicit(&s->_readPos, r, memory_order_release);
             if (take < frameCount) {
                 NSUInteger fadeOut = MIN(take, (NSUInteger)LVSoundFadeFrames);
                 for (NSUInteger k = 0; k < fadeOut; k++) {
@@ -129,7 +152,6 @@ enum {
                 s->_fadeIn = LVSoundFadeFrames;
                 if (take == 0) *isSilence = YES;
             }
-            pthread_mutex_unlock(&s->_lock);
             return noErr;
         }];
         [_engine attachNode:_source];
@@ -145,32 +167,19 @@ enum {
     }
     NSUInteger samples = pcm.length / 4;
     if (!samples) return;
-    if (samples > LVSoundCapacityFrames) samples = LVSoundCapacityFrames;
     const int16_t *p = pcm.bytes;
-    pthread_mutex_lock(&_lock);
-    if (_count + samples > LVSoundHighWaterFrames) {
-        NSUInteger target = (samples < LVSoundTrimTargetFrames) ? (LVSoundTrimTargetFrames - samples) : 0;
-        if (_count > target) {
-            NSUInteger drop = _count - target;
-            _readPos = (_readPos + drop) % LVSoundCapacityFrames;
-            _count -= drop;
-            _fadeIn = LVSoundFadeFrames;
-        }
-    }
-    if (_count + samples > LVSoundCapacityFrames) {
-        NSUInteger drop = (_count + samples) - LVSoundCapacityFrames;
-        _readPos = (_readPos + drop) % LVSoundCapacityFrames;
-        _count -= drop;
-        _fadeIn = LVSoundFadeFrames;
-    }
+    NSUInteger r = atomic_load_explicit(&_readPos, memory_order_acquire);
+    NSUInteger w = atomic_load_explicit(&_writePos, memory_order_relaxed);
+    NSUInteger avail = w - r;
+    NSUInteger freeFrames = (avail < LVSoundCapacityFrames) ? (LVSoundCapacityFrames - avail) : 0;
+    if (samples > freeFrames) samples = freeFrames;
+    if (!samples) return;
     for (NSUInteger i = 0; i < samples; i++) {
-        NSUInteger idx = _writePos * 2;
+        NSUInteger idx = ((w + i) & LVSoundCapacityMask) * 2;
         _ring[idx] = p[i * 2];
         _ring[idx + 1] = p[i * 2 + 1];
-        _writePos = (_writePos + 1) % LVSoundCapacityFrames;
     }
-    _count += samples;
-    pthread_mutex_unlock(&_lock);
+    atomic_store_explicit(&_writePos, w + samples, memory_order_release);
 }
 @end
 
@@ -187,6 +196,8 @@ enum {
 @property(atomic) NSUInteger videoCaptureRequest;
 @property(atomic) BOOL usbInputAvailable;
 @property(atomic) BOOL usbHomeAvailable;
+@property(atomic) BOOL soundMuted;
+@property(weak) LVSound *activeSound;
 @end
 
 @implementation LVApp {
@@ -206,6 +217,8 @@ enum {
     NSMenuItem *_oledMenuItem;
     NSMenuItem *_smaaMenuItem;
     NSMenuItem *_hudMenuItem;
+    NSMenuItem *_muteMenuItem;
+    NSMenuItem *_gamepadStatusItem;
 
     // Persistent FPS / bitrate corner HUD (key 0)
     NSVisualEffectView *_statsHudView;
@@ -226,6 +239,9 @@ enum {
     CMTime _movieTime;
     dispatch_queue_t _reader;
     BOOL _usingUSB;
+    BOOL _manualNonUSB;
+    BOOL _usbProbeBusy;
+    CFTimeInterval _lastUSBProbe;
     LVInput *_input;
     LVBindings *_bindings;
     LVBindingEditor *_bindingEditor;
@@ -448,6 +464,23 @@ enum {
     _oledMenuItem.state = oled ? NSControlStateValueOn : NSControlStateValueOff;
     _smaaMenuItem.state = smaa ? NSControlStateValueOn : NSControlStateValueOff;
     _hudMenuItem.state = _statsHudVisible ? NSControlStateValueOn : NSControlStateValueOff;
+    _muteMenuItem.state = self.soundMuted ? NSControlStateValueOn : NSControlStateValueOff;
+}
+
+- (void)updateGamepadStatusUI {
+    NSArray<GCController *> *controllers = GCController.controllers;
+    _hasConnectedGamepad = controllers.count > 0;
+    if (!_hasConnectedGamepad) {
+        _gamepadStatusItem.title = @"Геймпад: не подключён";
+        return;
+    }
+    GCController *first = controllers.firstObject;
+    NSString *name = first.vendorName.length ? first.vendorName : @"контроллер Mac";
+    if (controllers.count > 1) {
+        _gamepadStatusItem.title = [NSString stringWithFormat:@"Геймпад: %@ (+%lu)", name, (unsigned long)(controllers.count - 1)];
+    } else {
+        _gamepadStatusItem.title = [NSString stringWithFormat:@"Геймпад: %@", name];
+    }
 }
 
 - (void)selectMode:(NSInteger)mode showHUD:(BOOL)showHUD {
@@ -532,18 +565,21 @@ enum {
                                                       action:@selector(returnSwitchControls:) keyEquivalent:@"u"];
     releaseInputItem.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
     releaseInputItem.target = self;
+    [inputMenu addItem:[NSMenuItem separatorItem]];
+    _gamepadStatusItem = [inputMenu addItemWithTitle:@"Геймпад: не подключён" action:nil keyEquivalent:@""];
+    _gamepadStatusItem.enabled = NO;
 
     _input = [LVInput new];
     _input.gamepadForwarding = YES;
     _input.onActivity = ^{ LVWakeUSBInput(); };
     _bindings = [LVBindings restore];
     [_input setBindings:_bindings];
-    _hasConnectedGamepad = GCController.controllers.count > 0;
+    [self updateGamepadStatusUI];
     [NSNotificationCenter.defaultCenter addObserverForName:GCControllerDidConnectNotification
                                                     object:nil
                                                      queue:NSOperationQueue.mainQueue
                                                 usingBlock:^(NSNotification *n) {
-        self->_hasConnectedGamepad = YES;
+        [self updateGamepadStatusUI];
         if (self.usbInputAvailable && self->_input.isGamepadForwarding) {
             [self->_input sampleForeground:[self inputForeground]];
         }
@@ -552,7 +588,7 @@ enum {
                                                     object:nil
                                                      queue:NSOperationQueue.mainQueue
                                                 usingBlock:^(NSNotification *n) {
-        self->_hasConnectedGamepad = GCController.controllers.count > 0;
+        [self updateGamepadStatusUI];
         if (self.usbInputAvailable) [self->_input sampleForeground:[self inputForeground]];
     }];
 
@@ -594,6 +630,8 @@ enum {
     _smaaMenuItem.target = self;
     _hudMenuItem = [view addItemWithTitle:@"0 · HUD (FPS и битрейт)" action:@selector(toggleStatsHUD:) keyEquivalent:@"0"];
     _hudMenuItem.target = self;
+    _muteMenuItem = [view addItemWithTitle:@"Выключить звук" action:@selector(toggleMute:) keyEquivalent:@"m"];
+    _muteMenuItem.target = self;
     NSMenuItem *fs = [view addItemWithTitle:@"Полный экран" action:@selector(toggleFullScreen:) keyEquivalent:@"f"];
     fs.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagControl;
     NSApp.mainMenu = bar;
@@ -760,6 +798,22 @@ enum {
         self->_status.toolTip = self->_status.stringValue;
         [self updateStatsHUD];
         [self updateIdleCursor];
+        if (!self->_usingUSB && !self->_manualNonUSB && !self->_movie && !self.autotestPath.length && !self->_usbProbeBusy) {
+            CFTimeInterval now = CACurrentMediaTime();
+            if (now - self->_lastUSBProbe >= 1.5) {
+                self->_lastUSBProbe = now;
+                self->_usbProbeBusy = YES;
+                dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+                    BOOL found = LVUSBHasDevice();
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        self->_usbProbeBusy = NO;
+                        if (found && !self->_usingUSB && !self->_manualNonUSB && !self->_movie && !self.autotestPath.length) {
+                            [self usb:nil];
+                        }
+                    });
+                });
+            }
+        }
     }];
 
     if (self.usbMetricsPath.length || (!self.autotestPath.length && LVUSBHasDevice())) {
@@ -983,6 +1037,16 @@ enum {
 - (void)toggleOLED:(id)sender { [self setOled:!_screen.oledColors showHUD:YES]; }
 - (void)toggleSMAA:(id)sender { [self setSmaa:!_screen.smaaEnabled showHUD:YES]; }
 - (void)toggleStatsHUD:(id)sender { [self setStatsHudVisible:!_statsHudVisible showHUD:YES]; }
+- (void)toggleMute:(id)sender {
+    BOOL muted = !self.soundMuted;
+    self.soundMuted = muted;
+    self.activeSound.muted = muted;
+    _movie.muted = muted;
+    [self updateModeUI];
+    [self showHUDTitle:(muted ? @"Звук выключен" : @"Звук включён")
+              subtitle:(muted ? @"Поток продолжается без звука" : @"Воспроизведение 48 кГц")
+                symbol:(muted ? @"speaker.slash.fill" : @"speaker.wave.2.fill")];
+}
 
 - (NSUInteger)nextSource {
     [self pauseInput];
@@ -1008,6 +1072,7 @@ enum {
     NSOpenPanel *panel = [NSOpenPanel openPanel];
     panel.allowedContentTypes = @[UTTypeMovie, UTTypeMPEG4Movie, UTTypeQuickTimeMovie];
     if ([panel runModal] != NSModalResponseOK) return;
+    _manualNonUSB = YES;
     NSUInteger gen = [self nextSource];
     AVPlayerItem *item = [AVPlayerItem playerItemWithURL:panel.URL];
     _movieOutput = [[AVPlayerItemVideoOutput alloc] initWithPixelBufferAttributes:@{
@@ -1016,6 +1081,7 @@ enum {
     }];
     [item addOutput:_movieOutput];
     _movie = [AVPlayer playerWithPlayerItem:item];
+    _movie.muted = self.soundMuted;
     _movieTime = kCMTimeInvalid;
     _movieSeq = 0;
     self.state = panel.URL.lastPathComponent;
@@ -1045,8 +1111,14 @@ enum {
     [NSRunLoop.mainRunLoop addTimer:_movieTimer forMode:NSRunLoopCommonModes];
 }
 
-- (void)demo:(id)sender { [self stream:NO]; }
-- (void)usb:(id)sender { [self stream:YES]; }
+- (void)demo:(id)sender {
+    if (sender) _manualNonUSB = YES;
+    [self stream:NO];
+}
+- (void)usb:(id)sender {
+    _manualNonUSB = NO;
+    [self stream:YES];
+}
 
 - (void)captureUSBVideo:(id)sender {
     if (!_usingUSB) [self usb:nil];
@@ -1151,6 +1223,8 @@ static void appendVideoPacket(NSMutableData *target, uint8_t kind, uint64_t pts,
         LVDecoder *decoder = [[LVDecoder alloc] initPreferringSoftware:NO];
         dispatch_queue_t videoQueue = dispatch_queue_create("LiteView.VideoDecode", DISPATCH_QUEUE_SERIAL);
         LVSound *sound = [LVSound new];
+        sound.muted = self.soundMuted;
+        self.activeSound = sound;
         __block uint64_t seq = 0, basePts = 0;
         __block BOOL first = YES;
         __block _Atomic BOOL failed = NO;
@@ -1369,6 +1443,7 @@ static void appendVideoPacket(NSMutableData *target, uint8_t kind, uint64_t pts,
             fclose(metrics);
         }
         [sound stop];
+        if (self.activeSound == sound) self.activeSound = nil;
     });
 }
 
