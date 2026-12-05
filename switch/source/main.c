@@ -21,6 +21,7 @@
 #define LV_RING_SLOTS   6
 #define LV_ARING_SLOTS  24
 #define LV_MAX_PKT_DATA 0x100000
+#define LV_RING_STRIDE  ((20u + LV_MAX_PKT_DATA + 0xFFFu) & ~0xFFFu)
 #define LV_MAX_APKT     0x1000
 #define LV_CONFIG_DIR   "sdmc:/config/liteview"
 #define LV_CONFIG_PATH  "sdmc:/config/liteview/config.ini"
@@ -76,7 +77,7 @@ typedef struct {
     u32 len;
 } LVQueueItem;
 
-static u8 g_ring_bufs[LV_RING_SLOTS][LV_MAX_PKT_DATA];
+alignas(0x1000) static u8 g_ring_bufs[LV_RING_SLOTS][LV_RING_STRIDE];
 static LVQueueItem g_ring[LV_RING_SLOTS];
 static u32 g_ring_head = 0;
 static u32 g_ring_tail = 0;
@@ -231,10 +232,16 @@ static bool ring_push(u8 kind, u64 pts, const u8 *src, u32 len) {
         return false;
     }
     u32 idx = g_ring_tail;
+    u8 *slot = g_ring_bufs[idx];
+    memcpy(slot, "LV01", 4);
+    slot[4] = kind;
+    slot[5] = 0; slot[6] = 0; slot[7] = 0;
+    memcpy(slot + 8, &len, 4);
+    memcpy(slot + 12, &pts, 8);
+    memcpy(slot + 20, src, len);
     g_ring[idx].kind = kind;
     g_ring[idx].pts = pts;
-    g_ring[idx].len = len;
-    memcpy(g_ring_bufs[idx], src, len);
+    g_ring[idx].len = 20u + len;
     g_ring_tail = (g_ring_tail + 1) % LV_RING_SLOTS;
     g_ring_count++;
     mutexUnlock(&g_ring_lock);
@@ -409,11 +416,11 @@ fail:
     return rc;
 }
 
-static bool usb_write_dma(size_t size) {
-    armDCacheFlush(g_dma_buf, size);
+static bool usb_write_dma_buf(void *buf, size_t size) {
+    armDCacheFlush(buf, size);
     eventClear(&g_ep_in->CompletionEvent);
     u32 urb_id = 0;
-    Result rc = usbDsEndpoint_PostBufferAsync(g_ep_in, g_dma_buf, size, &urb_id);
+    Result rc = usbDsEndpoint_PostBufferAsync(g_ep_in, buf, size, &urb_id);
     if (R_FAILED(rc)) return false;
 
     rc = eventWait(&g_ep_in->CompletionEvent, 200000000ULL);
@@ -430,7 +437,23 @@ static bool usb_write_dma(size_t size) {
     return xfer == size;
 }
 
+static bool usb_send_framed_zerocopy(u8 *buf, u32 total_len) {
+    UsbState state = UsbState_Detached;
+    if (R_FAILED(usbDsGetState(&state)) || state != UsbState_Configured) {
+        return false;
+    }
+    u32 off = 0;
+    while (off < total_len) {
+        u32 chunk = total_len - off;
+        if (chunk > LV_USB_CHUNK) chunk = LV_USB_CHUNK;
+        if (!usb_write_dma_buf(buf + off, chunk)) return false;
+        off += chunk;
+    }
+    return true;
+}
+
 static bool usb_send_packet_direct(u8 kind, u64 pts, const u8 *payload, u32 length) {
+    if (length > LV_MAX_APKT) return false;
     UsbState state = UsbState_Detached;
     if (R_FAILED(usbDsGetState(&state)) || state != UsbState_Configured) {
         return false;
@@ -448,14 +471,14 @@ static bool usb_send_packet_direct(u8 kind, u64 pts, const u8 *payload, u32 leng
 
     memcpy(g_dma_buf, hdr, 20);
     memcpy(g_dma_buf + 20, payload, first_payload);
-    if (!usb_write_dma(20 + first_payload)) return false;
+    if (!usb_write_dma_buf(g_dma_buf, 20 + first_payload)) return false;
 
     size_t off = first_payload;
     while (off < length) {
         size_t chunk = length - off;
         if (chunk > LV_USB_CHUNK) chunk = LV_USB_CHUNK;
         memcpy(g_dma_buf, payload + off, chunk);
-        if (!usb_write_dma(chunk)) return false;
+        if (!usb_write_dma_buf(g_dma_buf, chunk)) return false;
         off += chunk;
     }
     return true;
@@ -471,7 +494,7 @@ static void usb_sender_thread_fn(void *arg) {
         u32 len = 0;
         bool have = false;
         bool video = false;
-        const u8 *payload = tx_buf;
+        u8 *ring_pkt = NULL;
 
         mutexLock(&g_tx_lock);
         g_tx_signal = false;
@@ -509,8 +532,8 @@ static void usb_sender_thread_fn(void *arg) {
                 pts = g_ring[idx].pts;
                 len = g_ring[idx].len;
                 // Keep the head occupied until the sole USB consumer is done.
-                // The producer can fill the other slot without copying this unit.
-                payload = g_ring_bufs[idx];
+                // Page-aligned g_ring_bufs holds the LV01 header + payload for zero-copy DMA.
+                ring_pkt = g_ring_bufs[idx];
                 video = true;
                 have = true;
             }
@@ -526,7 +549,9 @@ static void usb_sender_thread_fn(void *arg) {
             continue;
         }
 
-        if (!usb_send_packet_direct(kind, pts, payload, len)) {
+        bool ok = video ? usb_send_framed_zerocopy(ring_pkt, len)
+                        : usb_send_packet_direct(kind, pts, tx_buf, len);
+        if (!ok) {
             ring_clear_locked_reset();
         } else if (video) {
             mutexLock(&g_ring_lock);
@@ -953,7 +978,7 @@ static void pipe_diag(PipeDiagStage stage, Result rc, u64 elapsed_us, u32 detail
     char msg[128];
     snprintf(msg, sizeof(msg), "LVPIPE run=%08X %s rc=%08X us=%llu a=%u b=%u",
              g_pipe_run, names[stage], rc, (unsigned long long)elapsed_us, detail_a, detail_b);
-    if (g_sd_mounted) {
+    if (R_FAILED(rc) && g_sd_mounted) {
         mutexLock(&g_diag_lock);
         FILE *f = fopen(LV_DIAG_PATH, "a");
         if (f) {
@@ -1146,7 +1171,7 @@ static Result vi_convert_pixels(LvGamePipe *pipe, const LvCaptureSurface *surfac
                     u32 reached = 0;
                     if (R_SUCCEEDED(nvioctlNvhostCtrl_SyncptRead(nvFenceGetFd(), done.id, &reached)) &&
                         (s32)(reached - done.value) >= 0) break;
-                    svcSleepThread(1000000ULL);
+                    svcSleepThread(100000ULL);
                 }
             }
         }

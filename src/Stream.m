@@ -3,6 +3,8 @@
 #import "AVCSoftware.h"
 #import <libusb.h>
 #import <QuartzCore/QuartzCore.h>
+#import <os/lock.h>
+#import <stdatomic.h>
 
 @implementation LVParser {
     NSMutableData *_pending;
@@ -78,8 +80,14 @@
         if ([_software configure:_sets]) return YES;
         _software = nil;
     }
-    NSDictionary *attrs=@{(id)kCVPixelBufferPixelFormatTypeKey:@(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange),
-        (id)kCVPixelBufferIOSurfacePropertiesKey:@{},(id)kCVPixelBufferMetalCompatibilityKey:@YES};
+    NSDictionary *attrs=@{
+        (id)kCVPixelBufferPixelFormatTypeKey:@[
+            @(kCVPixelFormatType_420YpCbCr8BiPlanarFullRange),
+            @(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
+        ],
+        (id)kCVPixelBufferIOSurfacePropertiesKey:@{},
+        (id)kCVPixelBufferMetalCompatibilityKey:@YES
+    };
     OSStatus status=VTDecompressionSessionCreate(NULL,_format,NULL,(__bridge CFDictionaryRef)attrs,NULL,&_session);
     if (status) {
         NSDictionary *software=@{(id)kVTVideoDecoderSpecification_EnableHardwareAcceleratedVideoDecoder:@NO};
@@ -193,11 +201,55 @@ static libusb_device_handle *openInterface(libusb_context *ctx,int *number,uint8
     return found;
 }
 
-static void sendInput(libusb_device_handle *handle, uint8_t endpoint, dispatch_semaphore_t stop,
-                      BOOL home, LVInputReport (^input)(void)) {
+static os_unfair_lock g_inputWakeLock = OS_UNFAIR_LOCK_INIT;
+static dispatch_semaphore_t g_inputWake = nil;
+
+void LVWakeUSBInput(void) {
+    os_unfair_lock_lock(&g_inputWakeLock);
+    dispatch_semaphore_t wake = g_inputWake;
+    os_unfair_lock_unlock(&g_inputWakeLock);
+    if (wake) dispatch_semaphore_signal(wake);
+}
+
+static BOOL matchUSBDescriptor(libusb_device *dev, struct libusb_device_descriptor *devDesc) {
+    if (libusb_get_device_descriptor(dev, devDesc)) return NO;
+    struct libusb_config_descriptor *cfg = NULL;
+    if (libusb_get_active_config_descriptor(dev, &cfg)) return NO;
+    BOOL match = NO;
+    for (int j = 0; j < cfg->bNumInterfaces && !match; j++) {
+        const struct libusb_interface *iface = cfg->interface + j;
+        for (int k = 0; k < iface->num_altsetting && !match; k++) {
+            const struct libusb_interface_descriptor *d = iface->altsetting + k;
+            if (d->bAlternateSetting || d->bInterfaceClass != 0xff || d->bInterfaceSubClass != 0x4c ||
+                d->bInterfaceProtocol != 1) continue;
+            if (devDesc->idVendor == 0x057e || d->iInterface) match = YES;
+        }
+    }
+    libusb_free_config_descriptor(cfg);
+    return match;
+}
+
+BOOL LVUSBHasDevice(void) {
+    libusb_context *ctx = NULL;
+    if (libusb_init(&ctx)) return NO;
+    libusb_device **list = NULL;
+    ssize_t count = libusb_get_device_list(ctx, &list);
+    BOOL found = NO;
+    for (ssize_t i = 0; i < count && !found; i++) {
+        struct libusb_device_descriptor devDesc;
+        if (matchUSBDescriptor(list[i], &devDesc)) found = YES;
+    }
+    if (list) libusb_free_device_list(list, 1);
+    libusb_exit(ctx);
+    return found;
+}
+
+static void sendInput(libusb_device_handle *handle, uint8_t endpoint, atomic_bool *stop,
+                      dispatch_semaphore_t wake, BOOL home, LVInputReport (^input)(void)) {
     LVInputReport lastSent = lvInputNeutral();
     CFTimeInterval nextHeartbeat = 0;
     do { @autoreleasepool {
+        if (atomic_load(stop)) break;
         LVInputReport report = input();
         if (!home)
             for (unsigned i = 0; i < LVInputSlots; ++i) report.pads[i].buttons &= LVInputLegacyButtonMask;
@@ -213,7 +265,9 @@ static void sendInput(libusb_device_handle *handle, uint8_t endpoint, dispatch_s
                 nextHeartbeat = now + 0.25;
             }
         }
-    }} while (dispatch_semaphore_wait(stop, dispatch_time(DISPATCH_TIME_NOW, 8 * NSEC_PER_MSEC)));
+    }} while (!atomic_load(stop) &&
+              (dispatch_semaphore_wait(wake, dispatch_time(DISPATCH_TIME_NOW, 8 * NSEC_PER_MSEC)) == 0 ||
+               !atomic_load(stop)));
     if (lastSent.active != 0) {
         LVInputReport neutral = lvInputNeutral();
         int sent;
@@ -233,12 +287,16 @@ NSString *LVReadUSB(LVActive active,LVPacket receive,void (^status)(NSString *, 
     if (h) {
         status(epOut ? @"USB подключён · видео и управление" : @"USB подключён · ожидание кадров", epOut != 0, home);
         dispatch_group_t inputGroup = nil;
-        dispatch_semaphore_t inputStop = nil;
+        dispatch_semaphore_t inputWake = nil;
+        __block atomic_bool inputStop = false;
         if (epOut && input) {
             inputGroup = dispatch_group_create();
-            inputStop = dispatch_semaphore_create(0);
+            inputWake = dispatch_semaphore_create(0);
+            os_unfair_lock_lock(&g_inputWakeLock);
+            g_inputWake = inputWake;
+            os_unfair_lock_unlock(&g_inputWakeLock);
             dispatch_group_async(inputGroup, dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
-                sendInput(h, epOut, inputStop, home, input);
+                sendInput(h, epOut, &inputStop, inputWake, home, input);
             });
         }
         LVParser *parser=[LVParser new]; unsigned char bytes[65536];
@@ -253,8 +311,12 @@ NSString *LVReadUSB(LVActive active,LVPacket receive,void (^status)(NSString *, 
             }
         }}
         if (inputGroup) {
-            dispatch_semaphore_signal(inputStop);
+            atomic_store(&inputStop, true);
+            dispatch_semaphore_signal(inputWake);
             dispatch_group_wait(inputGroup, DISPATCH_TIME_FOREVER);
+            os_unfair_lock_lock(&g_inputWakeLock);
+            if (g_inputWake == inputWake) g_inputWake = nil;
+            os_unfair_lock_unlock(&g_inputWakeLock);
         }
         libusb_release_interface(h,number); libusb_close(h);
     }

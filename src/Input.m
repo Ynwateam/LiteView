@@ -132,6 +132,7 @@ static LVPadState readGamepad(GCExtendedGamepad *pad, LVBindings *bindings) {
     os_unfair_lock_lock(&_lock);
     _homeUntil = CACurrentMediaTime() + 0.15;
     os_unfair_lock_unlock(&_lock);
+    if (self.onActivity) self.onActivity();
 }
 
 - (void)setMouseSensitivity:(double)sensitivity {
@@ -176,11 +177,14 @@ static LVPadState readGamepad(GCExtendedGamepad *pad, LVBindings *bindings) {
         if (x || y) scaleStick(x, y, 0, &pad->lx, &pad->ly);
     }
     os_unfair_lock_lock(&_lock);
+    BOOL changed = memcmp(&_report, &report, sizeof(report)) != 0 ||
+                   _includeMouse != (foreground && _mouseCaptured);
     _report = report;
     _includeMouse = foreground && _mouseCaptured;
     if (!_includeMouse) _mouseMotion = (MouseMotion){0};
     if (!foreground) _homeUntil = 0;
     os_unfair_lock_unlock(&_lock);
+    if (changed && self.onActivity) self.onActivity();
 }
 
 - (BOOL)isMouseCaptured { return _mouseCaptured; }
@@ -212,21 +216,27 @@ static LVPadState readGamepad(GCExtendedGamepad *pad, LVBindings *bindings) {
         case NSEventTypeKeyDown:
         case NSEventTypeKeyUp: {
             const NSInteger code = LVBindingKeyCode(event.keyCode);
-            if (code >= 0) _held[code] = event.type == NSEventTypeKeyDown;
+            if (code >= 0) {
+                _held[code] = event.type == NSEventTypeKeyDown;
+                if (self.onActivity) self.onActivity();
+            }
             return YES;
         }
         case NSEventTypeFlagsChanged: {
             const NSInteger code = LVBindingKeyCode(event.keyCode);
             const NSEventModifierFlags flag = LVBindingModifier(code);
-            if (flag) _held[code] = (event.modifierFlags & flag) != 0;
+            if (flag) {
+                _held[code] = (event.modifierFlags & flag) != 0;
+                if (self.onActivity) self.onActivity();
+            }
             return NO;
         }
-        case NSEventTypeLeftMouseDown: _leftMouse = YES; return YES;
-        case NSEventTypeLeftMouseUp: _leftMouse = NO; return YES;
-        case NSEventTypeRightMouseDown: _rightMouse = YES; return YES;
-        case NSEventTypeRightMouseUp: _rightMouse = NO; return YES;
-        case NSEventTypeOtherMouseDown: if (event.buttonNumber == 2) _middleMouse = YES; return YES;
-        case NSEventTypeOtherMouseUp: if (event.buttonNumber == 2) _middleMouse = NO; return YES;
+        case NSEventTypeLeftMouseDown: _leftMouse = YES; if (self.onActivity) self.onActivity(); return YES;
+        case NSEventTypeLeftMouseUp: _leftMouse = NO; if (self.onActivity) self.onActivity(); return YES;
+        case NSEventTypeRightMouseDown: _rightMouse = YES; if (self.onActivity) self.onActivity(); return YES;
+        case NSEventTypeRightMouseUp: _rightMouse = NO; if (self.onActivity) self.onActivity(); return YES;
+        case NSEventTypeOtherMouseDown: if (event.buttonNumber == 2) { _middleMouse = YES; if (self.onActivity) self.onActivity(); } return YES;
+        case NSEventTypeOtherMouseUp: if (event.buttonNumber == 2) { _middleMouse = NO; if (self.onActivity) self.onActivity(); } return YES;
         case NSEventTypeMouseMoved:
         case NSEventTypeLeftMouseDragged:
         case NSEventTypeRightMouseDragged:
@@ -239,6 +249,7 @@ static LVPadState readGamepad(GCExtendedGamepad *pad, LVBindings *bindings) {
             _mouseMotion.deltaY += dy;
             _mouseMotion.lastEventAt = now;
             os_unfair_lock_unlock(&_lock);
+            if (self.onActivity) self.onActivity();
             return YES;
         }
         default: return NO;

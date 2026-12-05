@@ -282,7 +282,7 @@ static uint32_t build_sps_pps_ex(uint32_t width, uint32_t height, uint32_t enc_w
     bw_put_bit(&s, 0u);       /* overscan_info_present_flag */
     bw_put_bit(&s, 1u);       /* video_signal_type_present_flag */
     bw_put_bits(&s, 3, 5u);   /* video_format = Unspecified */
-    bw_put_bit(&s, 0u);       /* video_full_range_flag = limited BT.709 */
+    bw_put_bit(&s, 1u);       /* video_full_range_flag = full BT.709 */
     bw_put_bit(&s, 1u);       /* colour_description_present_flag */
     bw_put_bits(&s, 8, 1u);   /* colour_primaries = BT.709 */
     bw_put_bits(&s, 8, 1u);   /* transfer_characteristics = BT.709 */
@@ -432,7 +432,7 @@ static uint32_t prepare_enc_ctrl(uint32_t enc_w, uint32_t enc_h, uint32_t aligne
 
     me->me_only_mode = 0;
     me->me_predictor_mode = 0;
-    me->refinement_mode = 0;
+    me->refinement_mode = 1;
     me->lambda_mode = 1;
     me->const_lambda = 32; /* 4.0 in U8.3 */
     me->refine_on_search_enable = p_frame ? 1u : 0u;
@@ -848,15 +848,16 @@ static LvNvenc *nvenc_open_internal(uint32_t width, uint32_t height, uint32_t qp
     }
 
     if (R_SUCCEEDED(mmuInitialize())) {
+        const uint32_t target_hz = (enc->enc_w > 1280u || enc->enc_h > 720u) ? 716800000u : 537600000u;
         enc->mmu_inited = true;
         if (R_SUCCEEDED(mmuRequestInitialize(&enc->mmu_req, MmuModuleId_Nvenc, 0, true))) {
             enc->mmu_ok = true;
-            mmuRequestSetAndWait(&enc->mmu_req, 716800000u, -1);
+            mmuRequestSetAndWait(&enc->mmu_req, target_hz, -1);
             mmuRequestGet(&enc->mmu_req, &enc->clock_hz);
         }
         if (R_SUCCEEDED(mmuRequestInitialize(&enc->mmu_req2, (MmuModuleId)6, 0, true))) {
             enc->mmu_ok2 = true;
-            mmuRequestSetAndWait(&enc->mmu_req2, 716800000u, -1);
+            mmuRequestSetAndWait(&enc->mmu_req2, target_hz, -1);
             if (!enc->clock_hz) mmuRequestGet(&enc->mmu_req2, &enc->clock_hz);
         }
     }
@@ -1302,7 +1303,7 @@ Result lv_nvenc_encode_avcc(LvNvenc *enc, uint8_t *out_avcc, uint32_t out_cap,
 
     uint32_t fps = (enc->est_fps >= 24u && enc->est_fps <= 60u) ? enc->est_fps : 60u;
     uint32_t target_frame_bytes = (enc->bitrate_mbps * 1000000u) / (8u * fps);
-    uint32_t spike_limit = want_idr ? (target_frame_bytes * 4u) : ((target_frame_bytes * 24u) / 10u);
+    uint32_t spike_limit = want_idr ? (target_frame_bytes * 3u) : (target_frame_bytes * 2u);
     if (bs_len > spike_limit && enc->qp < 42u) {
         enc->qp++;
         enc->rc_win_tick = now_tick;
@@ -1310,7 +1311,7 @@ Result lv_nvenc_encode_avcc(LvNvenc *enc, uint8_t *out_avcc, uint32_t out_cap,
         enc->rc_win_frames = 0;
     } else {
         uint64_t dt_ns = armTicksToNs(now_tick - enc->rc_win_tick);
-        if (dt_ns >= 250000000ULL && enc->rc_win_frames >= 6u) {
+        if (dt_ns >= 120000000ULL && enc->rc_win_frames >= 4u) {
             uint32_t obs_fps = (uint32_t)(((uint64_t)enc->rc_win_frames * 1000000000ULL) / dt_ns);
             if (obs_fps < 24u) obs_fps = 24u;
             if (obs_fps > 60u) obs_fps = 60u;

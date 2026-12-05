@@ -16,9 +16,9 @@ static NSString *const LVMouseSensitivityKey = @"mouseSensitivityPercent";
 
 enum {
     LVSoundCapacityFrames = 32768,
-    LVSoundPrebufferFrames = 2400,
-    LVSoundHighWaterFrames = 8192,
-    LVSoundTrimTargetFrames = 3840,
+    LVSoundPrebufferFrames = 1024,
+    LVSoundHighWaterFrames = 4096,
+    LVSoundTrimTargetFrames = 1920,
     LVSoundFadeFrames = 64
 };
 
@@ -237,6 +237,8 @@ enum {
     id _mouseMonitor;
     CFTimeInterval _lastMouseMove;
     BOOL _cursorHiddenByIdle;
+    BOOL _chromeHiddenByIdle;
+    id<NSObject> _streamActivity;
 }
 
 - (void)setupHUDPanel {
@@ -533,6 +535,7 @@ enum {
 
     _input = [LVInput new];
     _input.gamepadForwarding = YES;
+    _input.onActivity = ^{ LVWakeUSBInput(); };
     _bindings = [LVBindings restore];
     [_input setBindings:_bindings];
     _hasConnectedGamepad = GCController.controllers.count > 0;
@@ -759,7 +762,7 @@ enum {
         [self updateIdleCursor];
     }];
 
-    if (self.usbMetricsPath.length) {
+    if (self.usbMetricsPath.length || (!self.autotestPath.length && LVUSBHasDevice())) {
         [self usb:nil];
     } else {
         [self demo:nil];
@@ -821,6 +824,14 @@ enum {
         _cursorHiddenByIdle = NO;
         [NSCursor setHiddenUntilMouseMoves:NO];
     }
+    if (_chromeHiddenByIdle) {
+        _chromeHiddenByIdle = NO;
+        [NSAnimationContext runAnimationGroup:^(NSAnimationContext *ctx) {
+            ctx.duration = 0.15;
+            self->_controls.animator.alphaValue = 1.0;
+            self->_status.animator.alphaValue = 1.0;
+        } completionHandler:nil];
+    }
 }
 
 - (void)updateIdleCursor {
@@ -840,6 +851,14 @@ enum {
     if (!_cursorHiddenByIdle && (CACurrentMediaTime() - _lastMouseMove >= 2.0)) {
         _cursorHiddenByIdle = YES;
         [NSCursor setHiddenUntilMouseMoves:YES];
+        if (!(_window.styleMask & NSWindowStyleMaskFullScreen) && !_chromeHiddenByIdle) {
+            _chromeHiddenByIdle = YES;
+            [NSAnimationContext runAnimationGroup:^(NSAnimationContext *ctx) {
+                ctx.duration = 0.25;
+                self->_controls.animator.alphaValue = 0.0;
+                self->_status.animator.alphaValue = 0.0;
+            } completionHandler:nil];
+        }
     }
 }
 
@@ -928,6 +947,10 @@ enum {
 - (void)applicationDidResignActive:(NSNotification *)note { [self pauseInput]; }
 - (void)applicationWillTerminate:(NSNotification *)note {
     [self pauseInput];
+    if (_streamActivity) {
+        [NSProcessInfo.processInfo endActivity:_streamActivity];
+        _streamActivity = nil;
+    }
     self.generation += 1;
     [_inputTimer invalidate];
     if (_keyMonitor) { [NSEvent removeMonitor:_keyMonitor]; _keyMonitor = nil; }
@@ -948,6 +971,9 @@ enum {
     [NSLayoutConstraint deactivateConstraints:_full];
     [NSLayoutConstraint activateConstraints:_regular];
     _controls.hidden = NO; _status.hidden = NO;
+    _chromeHiddenByIdle = NO;
+    _controls.alphaValue = 1.0;
+    _status.alphaValue = 1.0;
     [self positionHUD];
     [self updateDisplayInfo];
 }
@@ -960,6 +986,10 @@ enum {
 
 - (NSUInteger)nextSource {
     [self pauseInput];
+    if (_streamActivity) {
+        [NSProcessInfo.processInfo endActivity:_streamActivity];
+        _streamActivity = nil;
+    }
     _usingUSB = NO;
     self.usbInputAvailable = NO;
     self.usbHomeAvailable = NO;
@@ -1093,6 +1123,10 @@ static void appendVideoPacket(NSMutableData *target, uint8_t kind, uint64_t pts,
     NSUInteger initialRequest = self.videoCaptureRequest;
     NSUInteger gen = [self nextSource];
     _usingUSB = usb;
+    if (usb && !_streamActivity) {
+        _streamActivity = [NSProcessInfo.processInfo beginActivityWithOptions:(NSActivityUserInitiated | NSActivityIdleDisplaySleepDisabled)
+                                                                       reason:@"LiteView active USB stream"];
+    }
     (usb ? _usbMenuItem : _demoMenuItem).state = NSControlStateValueOn;
     self.usbIngress = nil;
     self.usbFps = 0.0;

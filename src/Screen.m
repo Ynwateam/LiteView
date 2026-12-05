@@ -1,8 +1,10 @@
 #import "Screen.h"
 #import <QuartzCore/QuartzCore.h>
+#import <QuartzCore/CAMetalDisplayLink.h>
 #import <Metal/Metal.h>
 #import <MetalFX/MetalFX.h>
 #include <math.h>
+#include <stdatomic.h>
 
 static const int kOutW = 1920;
 static const int kOutH = 1080;
@@ -601,13 +603,22 @@ static NSString *const kLVMetalSource = @
 @implementation LVImage
 @end
 
+@interface LVScreen () <CAMetalDisplayLinkDelegate>
+@end
+
 @implementation LVScreen {
     CAMetalLayer *_surface;
     id<MTLDevice> _device;
     id<MTLCommandQueue> _commands;
     CVMetalTextureCacheRef _texCache;
-    CGColorSpaceRef _color;
+    CGColorSpaceRef _colorSRGB;
+    CGColorSpaceRef _colorP3;
     dispatch_queue_t _work;
+    CAMetalDisplayLink *_displayLink API_AVAILABLE(macos(14.0));
+    NSThread *_displayThread;
+    NSRunLoop *_displayLoop;
+    atomic_bool _displayLinkActive;
+    atomic_bool _displayStopping;
 
     id<MTLComputePipelineState> _psoNV12ToRGBA;
     id<MTLComputePipelineState> _psoRGBAToRGBA;
@@ -724,10 +735,22 @@ static NSString *const kLVMetalSource = @
         _surface.framebufferOnly = NO;
         _surface.maximumDrawableCount = 3;
         _surface.backgroundColor = NSColor.blackColor.CGColor;
-        _color = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-        _surface.colorspace = _color;
+        _colorSRGB = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        _colorP3 = CGColorSpaceCreateWithName(kCGColorSpaceDisplayP3);
+        _surface.colorspace = _colorSRGB;
         self.wantsLayer = YES;
         self.layer = _surface;
+
+        if (@available(macOS 14.0, *)) {
+            _displayLink = [[CAMetalDisplayLink alloc] initWithMetalLayer:_surface];
+            _displayLink.delegate = self;
+            _displayLink.preferredFrameLatency = 1.0f;
+            _displayLink.preferredFrameRateRange = CAFrameRateRangeMake(59.0f, 120.0f, 60.0f);
+            _displayThread = [[NSThread alloc] initWithTarget:self selector:@selector(displayLinkThreadMain) object:nil];
+            _displayThread.name = @"LiteView.displayLink";
+            _displayThread.qualityOfService = NSQualityOfServiceUserInteractive;
+            [_displayThread start];
+        }
 
         if (_device) {
             _commands = [_device newCommandQueue];
@@ -782,6 +805,12 @@ static NSString *const kLVMetalSource = @
         if (_oledColors == oledColors) return;
         _oledColors = oledColors;
         [self resetStatsLockedForMode:_mode generation:_generation];
+    }
+    CGColorSpaceRef targetSpace = (oledColors && _colorP3) ? _colorP3 : _colorSRGB;
+    if (targetSpace) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self->_surface.colorspace = targetSpace;
+        });
     }
 }
 
@@ -847,8 +876,52 @@ static NSString *const kLVMetalSource = @
 }
 
 - (void)dealloc {
+    atomic_store(&_displayStopping, true);
+    [_displayThread cancel];
     if (_texCache) { CFRelease(_texCache); _texCache = NULL; }
-    CGColorSpaceRelease(_color);
+    if (_colorSRGB) { CGColorSpaceRelease(_colorSRGB); _colorSRGB = NULL; }
+    if (_colorP3) { CGColorSpaceRelease(_colorP3); _colorP3 = NULL; }
+}
+
+- (void)displayLinkThreadMain {
+    @autoreleasepool {
+        NSRunLoop *rl = [NSRunLoop currentRunLoop];
+        _displayLoop = rl;
+        [rl addPort:[NSPort port] forMode:NSDefaultRunLoopMode];
+        if (@available(macOS 14.0, *)) {
+            [_displayLink addToRunLoop:rl forMode:NSRunLoopCommonModes];
+        }
+        while (!atomic_load(&_displayStopping) && !_displayThread.isCancelled) {
+            @autoreleasepool {
+                [rl runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.25]];
+            }
+        }
+        if (@available(macOS 14.0, *)) {
+            [_displayLink invalidate];
+            _displayLink = nil;
+        }
+    }
+}
+
+- (void)metalDisplayLink:(CAMetalDisplayLink *)link needsUpdate:(CAMetalDisplayLinkUpdate *)update API_AVAILABLE(macos(14.0)) {
+    (void)link;
+    atomic_store(&_displayLinkActive, true);
+    LVImage *next = nil;
+    @synchronized(self) {
+        if (self->_busy) return;
+        next = self->_pending;
+        self->_pending = nil;
+        if (!next) return;
+        self->_busy = YES;
+    }
+    @autoreleasepool {
+        if (next.generation == self.generation) {
+            [self drawFrame:next drawable:update.drawable];
+        }
+    }
+    @synchronized(self) {
+        self->_busy = NO;
+    }
 }
 
 - (void)submit:(CVPixelBufferRef)buffer pts:(uint64_t)pts sequence:(uint64_t)seq arrival:(double)arrival generation:(NSUInteger)gen {
@@ -856,9 +929,12 @@ static NSString *const kLVMetalSource = @
     LVImage *frame = [LVImage new];
     frame.pixels = (__bridge id)buffer;
     frame.pts = pts; frame.seq = seq; frame.arrival = arrival; frame.generation = gen;
+    BOOL useLink = NO;
     @synchronized(self) {
         if (_pending) _skipped++;
         _pending = frame;
+        useLink = atomic_load(&_displayLinkActive);
+        if (useLink) return;
         if (_busy) return;
         _busy = YES;
     }
@@ -870,7 +946,7 @@ static NSString *const kLVMetalSource = @
                 self->_pending = nil;
                 if (!next) { self->_busy = NO; break; }
             }
-            if (next.generation == self.generation) [self drawFrame:next];
+            if (next.generation == self.generation) [self drawFrame:next drawable:nil];
         }}
     });
 }
@@ -1021,8 +1097,9 @@ static LVColorParams colorParamsForBuffer(CVPixelBufferRef p, int h, BOOL oled, 
     LVColorParams cp = colorParamsForBuffer(p, h, oled, NO, _framePhase);
     id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
     if (isNV12Format(CVPixelBufferGetPixelFormatType(p))) {
+        BOOL hasYClean = NO;
         if (clean) {
-            if (_psoPrecleanY) {
+            if (CVPixelBufferGetWidth(p) < 1920 && _psoPrecleanY) {
                 if (!_ultraY || _ultraY.width != t0.width || _ultraY.height != t0.height) {
                     _ultraY = [self makeTex:(int)t0.width height:(int)t0.height format:MTLPixelFormatR16Float
                                       usage:MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite];
@@ -1033,6 +1110,7 @@ static LVColorParams colorParamsForBuffer(CVPixelBufferRef p, int h, BOOL oled, 
                     dispatch2D(enc, _psoPrecleanY, _ultraY.width, _ultraY.height);
                     [enc endEncoding];
                     enc = [cb computeCommandEncoder];
+                    hasYClean = YES;
                 }
             }
             if (_psoPrecleanUV) {
@@ -1050,7 +1128,7 @@ static LVColorParams colorParamsForBuffer(CVPixelBufferRef p, int h, BOOL oled, 
                     t1 = _ultraUV;
                 }
             }
-            if (_ultraY) t0 = _ultraY;
+            if (hasYClean) t0 = _ultraY;
         }
         [enc setTexture:t0 atIndex:0];
         [enc setTexture:t1 atIndex:1];
@@ -1101,15 +1179,15 @@ static LVColorParams colorParamsForBuffer(CVPixelBufferRef p, int h, BOOL oled, 
     return _spatialOut;
 }
 
-- (void)drawFrame:(LVImage *)frame {
+- (void)drawFrame:(LVImage *)frame drawable:(id<CAMetalDrawable>)providedDrawable {
     dispatch_semaphore_wait(_inFlight, DISPATCH_TIME_FOREVER);
     if (_texCache) CVMetalTextureCacheFlush(_texCache, 0);
-    if (![self encodeAndPresentFrame:frame]) {
+    if (![self encodeAndPresentFrame:frame drawable:providedDrawable]) {
         dispatch_semaphore_signal(_inFlight);
     }
 }
 
-- (BOOL)encodeAndPresentFrame:(LVImage *)frame {
+- (BOOL)encodeAndPresentFrame:(LVImage *)frame drawable:(id<CAMetalDrawable>)providedDrawable {
     NSInteger mode = self.mode;
     BOOL oled = self.oledColors;
     BOOL smaa = self.smaaEnabled;
@@ -1216,7 +1294,7 @@ static LVColorParams colorParamsForBuffer(CVPixelBufferRef p, int h, BOOL oled, 
     if (oled) actual = [actual stringByAppendingString:@" + OLED"];
 
     dispatch_semaphore_t inFlight = _inFlight;
-    id<CAMetalDrawable> draw = [_surface nextDrawable];
+    id<CAMetalDrawable> draw = providedDrawable ?: [_surface nextDrawable];
     if (!draw) {
         [cb addCompletedHandler:^(id<MTLCommandBuffer> _Nonnull buf) {
             (void)frame;

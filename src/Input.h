@@ -5,6 +5,7 @@
 @interface LVInput : NSObject
 @property(nonatomic, readonly, getter=isMouseCaptured) BOOL mouseCaptured;
 @property(nonatomic, getter=isGamepadForwarding) BOOL gamepadForwarding;
+@property(nonatomic, copy) void (^onActivity)(void);
 
 // Events and pad sampling run on the main thread. The USB sender consumes motion in report.
 - (void)sampleForeground:(BOOL)foreground;

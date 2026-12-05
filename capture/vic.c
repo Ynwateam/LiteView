@@ -182,23 +182,23 @@ void lv_vic_free_nv12(LvVicContext *ctx, LvVicNv12Buffer *buf) {
 
 static void fill_bt709_rgb_to_yuv_matrix(VicMatrixStruct *m) {
     memset(m, 0, sizeof(*m));
-    /* Scale factor 2^(8 + 9) = 131072 for BT.709 RGB [0..1020] -> limited YCbCr [64..940 / 64..960]. */
+    /* Scale factor 2^(8 + 9) = 131072 for BT.709 RGB [0..1020] -> full-range YCbCr [0..1020]. */
     m->matrix_enable = 1;
     m->matrix_r_shift = 9;
 
-    m->matrix_coeff00 = pack_s20(23932);
-    m->matrix_coeff01 = pack_s20(80509);
-    m->matrix_coeff02 = pack_s20(8127);
-    m->matrix_coeff03 = pack_s20(16 << 10);
+    m->matrix_coeff00 = pack_s20(27866);
+    m->matrix_coeff01 = pack_s20(93743);
+    m->matrix_coeff02 = pack_s20(9463);
+    m->matrix_coeff03 = pack_s20(0);
 
-    m->matrix_coeff10 = pack_s20(-13192);
-    m->matrix_coeff11 = pack_s20(-44377);
-    m->matrix_coeff12 = pack_s20(57569);
+    m->matrix_coeff10 = pack_s20(-15017);
+    m->matrix_coeff11 = pack_s20(-50518);
+    m->matrix_coeff12 = pack_s20(65536);
     m->matrix_coeff13 = pack_s20(128 << 10);
 
-    m->matrix_coeff20 = pack_s20(57569);
-    m->matrix_coeff21 = pack_s20(-52290);
-    m->matrix_coeff22 = pack_s20(-5279);
+    m->matrix_coeff20 = pack_s20(65536);
+    m->matrix_coeff21 = pack_s20(-59525);
+    m->matrix_coeff22 = pack_s20(-6009);
     m->matrix_coeff23 = pack_s20(128 << 10);
 }
 
