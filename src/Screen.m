@@ -1,10 +1,8 @@
 #import "Screen.h"
 #import <QuartzCore/QuartzCore.h>
-#import <QuartzCore/CAMetalDisplayLink.h>
 #import <Metal/Metal.h>
 #import <MetalFX/MetalFX.h>
 #include <math.h>
-#include <stdatomic.h>
 
 static const int kOutW = 1920;
 static const int kOutH = 1080;
@@ -603,22 +601,14 @@ static NSString *const kLVMetalSource = @
 @implementation LVImage
 @end
 
-@interface LVScreen () <CAMetalDisplayLinkDelegate>
-@end
-
 @implementation LVScreen {
     CAMetalLayer *_surface;
     id<MTLDevice> _device;
     id<MTLCommandQueue> _commands;
     CVMetalTextureCacheRef _texCache;
     CGColorSpaceRef _colorSRGB;
-    CGColorSpaceRef _colorP3;
     dispatch_queue_t _work;
-    CAMetalDisplayLink *_displayLink API_AVAILABLE(macos(14.0));
-    NSThread *_displayThread;
-    NSRunLoop *_displayLoop;
-    atomic_bool _displayLinkActive;
-    atomic_bool _displayStopping;
+    double _lastStatsCalc;
 
     id<MTLComputePipelineState> _psoNV12ToRGBA;
     id<MTLComputePipelineState> _psoRGBAToRGBA;
@@ -736,21 +726,9 @@ static NSString *const kLVMetalSource = @
         _surface.maximumDrawableCount = 3;
         _surface.backgroundColor = NSColor.blackColor.CGColor;
         _colorSRGB = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-        _colorP3 = CGColorSpaceCreateWithName(kCGColorSpaceDisplayP3);
         _surface.colorspace = _colorSRGB;
         self.wantsLayer = YES;
         self.layer = _surface;
-
-        if (@available(macOS 14.0, *)) {
-            _displayLink = [[CAMetalDisplayLink alloc] initWithMetalLayer:_surface];
-            _displayLink.delegate = self;
-            _displayLink.preferredFrameLatency = 1.0f;
-            _displayLink.preferredFrameRateRange = CAFrameRateRangeMake(59.0f, 120.0f, 60.0f);
-            _displayThread = [[NSThread alloc] initWithTarget:self selector:@selector(displayLinkThreadMain) object:nil];
-            _displayThread.name = @"LiteView.displayLink";
-            _displayThread.qualityOfService = NSQualityOfServiceUserInteractive;
-            [_displayThread start];
-        }
 
         if (_device) {
             _commands = [_device newCommandQueue];
@@ -805,12 +783,6 @@ static NSString *const kLVMetalSource = @
         if (_oledColors == oledColors) return;
         _oledColors = oledColors;
         [self resetStatsLockedForMode:_mode generation:_generation];
-    }
-    CGColorSpaceRef targetSpace = (oledColors && _colorP3) ? _colorP3 : _colorSRGB;
-    if (targetSpace) {
-        dispatch_async(dispatch_get_main_queue(), ^{
-            self->_surface.colorspace = targetSpace;
-        });
     }
 }
 
@@ -876,52 +848,8 @@ static NSString *const kLVMetalSource = @
 }
 
 - (void)dealloc {
-    atomic_store(&_displayStopping, true);
-    [_displayThread cancel];
     if (_texCache) { CFRelease(_texCache); _texCache = NULL; }
     if (_colorSRGB) { CGColorSpaceRelease(_colorSRGB); _colorSRGB = NULL; }
-    if (_colorP3) { CGColorSpaceRelease(_colorP3); _colorP3 = NULL; }
-}
-
-- (void)displayLinkThreadMain {
-    @autoreleasepool {
-        NSRunLoop *rl = [NSRunLoop currentRunLoop];
-        _displayLoop = rl;
-        [rl addPort:[NSPort port] forMode:NSDefaultRunLoopMode];
-        if (@available(macOS 14.0, *)) {
-            [_displayLink addToRunLoop:rl forMode:NSRunLoopCommonModes];
-        }
-        while (!atomic_load(&_displayStopping) && !_displayThread.isCancelled) {
-            @autoreleasepool {
-                [rl runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.25]];
-            }
-        }
-        if (@available(macOS 14.0, *)) {
-            [_displayLink invalidate];
-            _displayLink = nil;
-        }
-    }
-}
-
-- (void)metalDisplayLink:(CAMetalDisplayLink *)link needsUpdate:(CAMetalDisplayLinkUpdate *)update API_AVAILABLE(macos(14.0)) {
-    (void)link;
-    atomic_store(&_displayLinkActive, true);
-    LVImage *next = nil;
-    @synchronized(self) {
-        if (self->_busy) return;
-        next = self->_pending;
-        self->_pending = nil;
-        if (!next) return;
-        self->_busy = YES;
-    }
-    @autoreleasepool {
-        if (next.generation == self.generation) {
-            [self drawFrame:next drawable:update.drawable];
-        }
-    }
-    @synchronized(self) {
-        self->_busy = NO;
-    }
 }
 
 - (void)submit:(CVPixelBufferRef)buffer pts:(uint64_t)pts sequence:(uint64_t)seq arrival:(double)arrival generation:(NSUInteger)gen {
@@ -929,12 +857,9 @@ static NSString *const kLVMetalSource = @
     LVImage *frame = [LVImage new];
     frame.pixels = (__bridge id)buffer;
     frame.pts = pts; frame.seq = seq; frame.arrival = arrival; frame.generation = gen;
-    BOOL useLink = NO;
     @synchronized(self) {
         if (_pending) _skipped++;
         _pending = frame;
-        useLink = atomic_load(&_displayLinkActive);
-        if (useLink) return;
         if (_busy) return;
         _busy = YES;
     }
@@ -1360,12 +1285,6 @@ static LVColorParams colorParamsForBuffer(CVPixelBufferRef p, int h, BOOL oled, 
                 [self->_times addObject:@(ms)];
                 if (self->_times.count > 180) [self->_times removeObjectAtIndex:0];
             }
-            double p50 = 0.0, p95 = 0.0;
-            if (self->_times.count > 0) {
-                NSArray *s = [self->_times sortedArrayUsingSelector:@selector(compare:)];
-                p50 = [s[s.count / 2] doubleValue];
-                p95 = [s[(s.count - 1) * 95 / 100] doubleValue];
-            }
 
             self->_snapMode = mode;
             self->_snapAlgo = actual;
@@ -1375,21 +1294,30 @@ static LVColorParams colorParamsForBuffer(CVPixelBufferRef p, int h, BOOL oled, 
             self->_snapWarmupMs = self->_warmupMs;
             self->_snapFps = fps;
             self.currentFps = fps;
-            self.resolutionSummary = (w == ow && h == oh)
-                ? [NSString stringWithFormat:@"%d×%d", w, h]
-                : [NSString stringWithFormat:@"%d×%d→%d×%d", w, h, ow, oh];
-            self->_snapP50 = p50;
-            self->_snapP95 = p95;
             self->_snapSkipped = self->_skipped;
             self->_snapCount = self->_times.count;
 
-            NSString *latPart = self->_times.count > 0
-                ? [NSString stringWithFormat:@"Mac p50 %.1f / p95 %.1f мс", p50, p95]
-                : @"Mac замер…";
-            NSString *disp = self.displayInfo;
-            NSString *dispSuffix = disp.length ? [NSString stringWithFormat:@" · %@", disp] : @"";
-            self.details = [NSString stringWithFormat:@"Вход %d×%d → выход %d×%d · %@ · %.1f к/с · пропуск %lu · прогрев %.1f мс · %@%@",
-                            w, h, ow, oh, actual, fps, (unsigned long)self->_skipped, self->_warmupMs, latPart, dispSuffix];
+            if (shown.presentedTime - self->_lastStatsCalc >= 0.20 || self->_lastStatsCalc <= 0.0) {
+                self->_lastStatsCalc = shown.presentedTime;
+                double p50 = 0.0, p95 = 0.0;
+                if (self->_times.count > 0) {
+                    NSArray *s = [self->_times sortedArrayUsingSelector:@selector(compare:)];
+                    p50 = [s[s.count / 2] doubleValue];
+                    p95 = [s[(s.count - 1) * 95 / 100] doubleValue];
+                }
+                self->_snapP50 = p50;
+                self->_snapP95 = p95;
+                self.resolutionSummary = (w == ow && h == oh)
+                    ? [NSString stringWithFormat:@"%d×%d", w, h]
+                    : [NSString stringWithFormat:@"%d×%d→%d×%d", w, h, ow, oh];
+                NSString *latPart = self->_times.count > 0
+                    ? [NSString stringWithFormat:@"Mac p50 %.1f / p95 %.1f мс", p50, p95]
+                    : @"Mac замер…";
+                NSString *disp = self.displayInfo;
+                NSString *dispSuffix = disp.length ? [NSString stringWithFormat:@" · %@", disp] : @"";
+                self.details = [NSString stringWithFormat:@"Вход %d×%d → выход %d×%d · %@ · %.1f к/с · пропуск %lu · прогрев %.1f мс · %@%@",
+                                w, h, ow, oh, actual, fps, (unsigned long)self->_skipped, self->_warmupMs, latPart, dispSuffix];
+            }
         }
     }];
 
@@ -1400,6 +1328,11 @@ static LVColorParams colorParamsForBuffer(CVPixelBufferRef p, int h, BOOL oled, 
 
 - (NSDictionary *)metricsSnapshot {
     @synchronized(self) {
+        if (_times.count > 0) {
+            NSArray *s = [_times sortedArrayUsingSelector:@selector(compare:)];
+            _snapP50 = [s[s.count / 2] doubleValue];
+            _snapP95 = [s[(s.count - 1) * 95 / 100] doubleValue];
+        }
         return @{
             @"mode": @(_snapMode),
             @"activeAlgorithm": _snapAlgo ?: @"",

@@ -37,13 +37,16 @@
     LVH264State _continuity;
     BOOL _needsReset;
     BOOL _recovering;
+    BOOL _vtHardware;
     LVSoftwareDecoder *_software;
 }
 - (instancetype)initPreferringSoftware:(BOOL)software {
     if ((self = [super init]) && software) _software = [LVSoftwareDecoder newIfAvailable];
     return self;
 }
-- (NSString *)decoderName { return _software ? @"FFmpeg CPU" : @"VideoToolbox";
+- (NSString *)decoderName {
+    if (_software) return @"FFmpeg CPU";
+    return _vtHardware ? @"VideoToolbox HW" : @"VideoToolbox SW";
 }
 - (void)closeSession {
     [_software reset];
@@ -94,7 +97,16 @@
         status=VTDecompressionSessionCreate(NULL,_format,(__bridge CFDictionaryRef)software,
             (__bridge CFDictionaryRef)attrs,NULL,&_session);
     }
-    if (!status) VTSessionSetProperty(_session,kVTDecompressionPropertyKey_RealTime,kCFBooleanTrue);
+    _vtHardware = NO;
+    if (!status) {
+        VTSessionSetProperty(_session,kVTDecompressionPropertyKey_RealTime,kCFBooleanTrue);
+        CFBooleanRef usingHW = NULL;
+        if (!VTSessionCopyProperty(_session, kVTDecompressionPropertyKey_UsingHardwareAcceleratedVideoDecoder,
+                                   kCFAllocatorDefault, &usingHW) && usingHW) {
+            _vtHardware = CFBooleanGetValue(usingHW);
+            CFRelease(usingHW);
+        }
+    }
     if (status) NSLog(@"VTDecompressionSessionCreate: %d", (int)status);
     return status==noErr;
 }
@@ -285,7 +297,13 @@ NSString *LVReadUSB(LVActive active,LVPacket receive,void (^status)(NSString *, 
     while (active() && !(h=openInterface(ctx,&number,&ep,&epOut,&home))) [NSThread sleepForTimeInterval:0.35];
     NSString *failure=nil;
     if (h) {
-        status(epOut ? @"USB подключён · видео и управление" : @"USB подключён · ожидание кадров", epOut != 0, home);
+        int spd = libusb_get_device_speed(libusb_get_device(h));
+        const char *spdName = (spd == LIBUSB_SPEED_SUPER || spd == LIBUSB_SPEED_SUPER_PLUS) ? "USB 3.0"
+                            : (spd == LIBUSB_SPEED_HIGH) ? "USB 2.0" : "USB";
+        NSString *msg = epOut
+            ? [NSString stringWithFormat:@"%s подключён · видео и управление", spdName]
+            : [NSString stringWithFormat:@"%s подключён · ожидание кадров", spdName];
+        status(msg, epOut != 0, home);
         dispatch_group_t inputGroup = nil;
         dispatch_semaphore_t inputWake = nil;
         __block atomic_bool inputStop = false;

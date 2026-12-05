@@ -206,6 +206,21 @@ static void tx_signal_wake(void) {
     mutexUnlock(&g_tx_lock);
 }
 
+static bool ring_write_video_slot(u32 idx, u8 kind, u64 pts, const u8 *src, u32 len) {
+    if (!src || !len || len > LV_MAX_PKT_DATA) return false;
+    u8 *slot = g_ring_bufs[idx];
+    memcpy(slot, "LV01", 4);
+    slot[4] = kind;
+    slot[5] = 0; slot[6] = 0; slot[7] = 0;
+    memcpy(slot + 8, &len, 4);
+    memcpy(slot + 12, &pts, 8);
+    memcpy(slot + 20, src, len);
+    g_ring[idx].kind = kind;
+    g_ring[idx].pts = pts;
+    g_ring[idx].len = 20u + len;
+    return true;
+}
+
 static bool ring_push(u8 kind, u64 pts, const u8 *src, u32 len) {
     if (!src || !len) return false;
     if (kind == 3) {
@@ -232,16 +247,7 @@ static bool ring_push(u8 kind, u64 pts, const u8 *src, u32 len) {
         return false;
     }
     u32 idx = g_ring_tail;
-    u8 *slot = g_ring_bufs[idx];
-    memcpy(slot, "LV01", 4);
-    slot[4] = kind;
-    slot[5] = 0; slot[6] = 0; slot[7] = 0;
-    memcpy(slot + 8, &len, 4);
-    memcpy(slot + 12, &pts, 8);
-    memcpy(slot + 20, src, len);
-    g_ring[idx].kind = kind;
-    g_ring[idx].pts = pts;
-    g_ring[idx].len = 20u + len;
+    ring_write_video_slot(idx, kind, pts, src, len);
     g_ring_tail = (g_ring_tail + 1) % LV_RING_SLOTS;
     g_ring_count++;
     mutexUnlock(&g_ring_lock);
@@ -426,6 +432,12 @@ static bool usb_write_dma_buf(void *buf, size_t size) {
     rc = eventWait(&g_ep_in->CompletionEvent, 200000000ULL);
     if (R_FAILED(rc)) {
         usbDsEndpoint_Cancel(g_ep_in);
+        // Wait briefly for DMA cancellation before allowing zero-copy ring slots to be reused.
+        if (R_SUCCEEDED(eventWait(&g_ep_in->CompletionEvent, 50000000ULL))) {
+            eventClear(&g_ep_in->CompletionEvent);
+            UsbDsReportData canceled;
+            usbDsEndpoint_GetReportData(g_ep_in, &canceled);
+        }
         return false;
     }
     eventClear(&g_ep_in->CompletionEvent);
@@ -588,8 +600,12 @@ static void record_sent_stats(u32 source, u32 enc_us) {
     mutexUnlock(&g_state_lock);
 }
 
-static void push_sps_pps_packet(u64 pts) {
-    if (g_sps_len == 0 || g_pps_len == 0) return;
+static bool ring_push_avcc_atomic(u64 pts, const u8 *avcc, u32 avcc_len, bool with_headers) {
+    if (!with_headers) return ring_push(2, pts, avcc, avcc_len);
+    if (!avcc || !avcc_len || avcc_len > LV_MAX_PKT_DATA || g_sps_len == 0 || g_pps_len == 0) {
+        g_need_headers = true;
+        return false;
+    }
     u8 sets[520];
     u32 pos = 0;
     sets[pos++] = (u8)(g_sps_len >> 8);
@@ -598,10 +614,24 @@ static void push_sps_pps_packet(u64 pts) {
     sets[pos++] = (u8)(g_pps_len >> 8);
     sets[pos++] = (u8)(g_pps_len & 0xff);
     memcpy(sets + pos, g_pps, g_pps_len); pos += g_pps_len;
-    if (ring_push(1, pts, sets, pos)) {
-        g_sets_dirty = false;
-        g_need_headers = false;
+
+    mutexLock(&g_ring_lock);
+    if (g_ring_count + 2u > LV_RING_SLOTS) {
+        g_need_headers = true;
+        mutexUnlock(&g_ring_lock);
+        return false;
     }
+    u32 idx0 = g_ring_tail;
+    u32 idx1 = (g_ring_tail + 1u) % LV_RING_SLOTS;
+    ring_write_video_slot(idx0, 1, pts, sets, pos);
+    ring_write_video_slot(idx1, 2, pts, avcc, avcc_len);
+    g_ring_tail = (g_ring_tail + 2u) % LV_RING_SLOTS;
+    g_ring_count += 2u;
+    g_sets_dirty = false;
+    g_need_headers = false;
+    mutexUnlock(&g_ring_lock);
+    tx_signal_wake();
+    return true;
 }
 
 static bool try_capture_menu_jpeg(u8 *vbuf, size_t vbuf_cap, Result *err_out) {
@@ -1167,10 +1197,18 @@ static Result vi_convert_pixels(LvGamePipe *pipe, const LvCaptureSurface *surfac
                                               pipe->enc_pitch, pipe->enc_in_iova, pipe->enc_uv_off,
                                               4u, format, &done);
             if (R_SUCCEEDED(rc)) {
+                const u64 vic_wait_start = armGetSystemTick();
                 while (R_FAILED(nvFenceWait(&done, 5000))) {
                     u32 reached = 0;
                     if (R_SUCCEEDED(nvioctlNvhostCtrl_SyncptRead(nvFenceGetFd(), done.id, &reached)) &&
-                        (s32)(reached - done.value) >= 0) break;
+                        (s32)(reached - done.value) >= 0) {
+                        rc = 0;
+                        break;
+                    }
+                    if (armTicksToNs(armGetSystemTick() - vic_wait_start) >= 100000000ULL) {
+                        rc = KERNELRESULT(TimedOut);
+                        break;
+                    }
                     svcSleepThread(100000ULL);
                 }
             }
@@ -1464,6 +1502,7 @@ static Mutex g_vi_enc_lock;
 static CondVar g_vi_enc_cv;
 static bool g_vi_enc_inited = false;
 static bool g_vi_enc_slot_busy[2] = {false, false};
+static bool g_vi_enc_active = false;
 static int g_vi_enc_queue[2] = {-1, -1};
 static int g_vi_enc_qhead = 0;
 static int g_vi_enc_qtail = 0;
@@ -1482,7 +1521,7 @@ static void vi_encode_init(void) {
 static void vi_encode_drain(void) {
     if (!g_vi_enc_inited) return;
     mutexLock(&g_vi_enc_lock);
-    while (g_vi_enc_slot_busy[0] || g_vi_enc_slot_busy[1] || g_vi_enc_qcount > 0) {
+    while (g_vi_enc_slot_busy[0] || g_vi_enc_slot_busy[1] || g_vi_enc_qcount > 0 || g_vi_enc_active) {
         condvarWait(&g_vi_enc_cv, &g_vi_enc_lock);
     }
     mutexUnlock(&g_vi_enc_lock);
@@ -1527,6 +1566,7 @@ static void vi_encode_thread_fn(void *arg) {
         int slot = g_vi_enc_queue[g_vi_enc_qhead];
         g_vi_enc_qhead = (g_vi_enc_qhead + 1) & 1;
         g_vi_enc_qcount--;
+        g_vi_enc_active = true;
         LvCaptureSurface surface = g_vi_enc_surf[slot];
         LvCapFrame frame = g_vi_enc_frame[slot];
         mutexUnlock(&g_vi_enc_lock);
@@ -1536,6 +1576,13 @@ static void vi_encode_thread_fn(void *arg) {
         Result grc = vi_convert_pixels(&g_vi_gpipe, &surface, frame.pixel_format, slot, &stage);
         pipe_diag(stage, grc, armTicksToNs(armGetSystemTick() - started) / 1000,
                   frame.width, frame.height);
+
+        // Free source RGBA slot right after VIC finishes so next frame copy overlaps NVENC.
+        mutexLock(&g_vi_enc_lock);
+        g_vi_enc_slot_busy[slot] = false;
+        condvarWakeAll(&g_vi_enc_cv);
+        mutexUnlock(&g_vi_enc_lock);
+
         if (R_SUCCEEDED(grc)) {
             if (!g_pipe_last_tick[PipeDiagPixels]) {
                 pipe_diag(PipeDiagPixels, 0, 0, vi_luma_hash(&g_vi_gpipe), (u32)frame.frame_seq);
@@ -1550,10 +1597,8 @@ static void vi_encode_thread_fn(void *arg) {
             pipe_diag(PipeDiagNvenc, grc, enc_us, avcc_len, g_vi_gpipe.cfg_bitrate);
             if (R_SUCCEEDED(grc) && avcc_len > 0) {
                 u64 pts = frame.pts_us ? frame.pts_us : (armTicksToNs(armGetSystemTick()) / 1000ULL);
-                if (is_idr || g_sets_dirty || g_need_headers) {
-                    push_sps_pps_packet(pts);
-                }
-                bool queued = !g_need_headers && ring_push(2, pts, g_vi_enc_avcc, avcc_len);
+                bool need_hdr = (is_idr || g_sets_dirty || g_need_headers);
+                bool queued = ring_push_avcc_atomic(pts, g_vi_enc_avcc, avcc_len, need_hdr);
                 if (!queued) {
                     lv_nvenc_force_idr(g_vi_gpipe.enc);
                 }
@@ -1569,7 +1614,7 @@ static void vi_encode_thread_fn(void *arg) {
         }
 
         mutexLock(&g_vi_enc_lock);
-        g_vi_enc_slot_busy[slot] = false;
+        g_vi_enc_active = false;
         condvarWakeAll(&g_vi_enc_cv);
         mutexUnlock(&g_vi_enc_lock);
     }
@@ -1853,10 +1898,8 @@ encode_h264:
             }
 
             u64 pts = frame.pts_us ? frame.pts_us : (armTicksToNs(now_t) / 1000ULL);
-            if (is_idr || g_sets_dirty || g_need_headers) {
-                push_sps_pps_packet(pts);
-            }
-            bool queued = !g_need_headers && ring_push(2, pts, scratch.avcc, avcc_len);
+            bool need_hdr = (is_idr || g_sets_dirty || g_need_headers);
+            bool queued = ring_push_avcc_atomic(pts, scratch.avcc, avcc_len, need_hdr);
             if (!queued) {
                 lv_nvenc_force_idr(g_vi_gpipe.enc);
             }

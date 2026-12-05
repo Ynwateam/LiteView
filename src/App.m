@@ -16,9 +16,9 @@ static NSString *const LVMouseSensitivityKey = @"mouseSensitivityPercent";
 
 enum {
     LVSoundCapacityFrames = 32768,
-    LVSoundPrebufferFrames = 1024,
+    LVSoundPrebufferFrames = 1536,
     LVSoundHighWaterFrames = 4096,
-    LVSoundTrimTargetFrames = 1920,
+    LVSoundTrimTargetFrames = 2048,
     LVSoundFadeFrames = 64
 };
 
