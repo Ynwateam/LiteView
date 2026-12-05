@@ -1,0 +1,65 @@
+#!/usr/bin/env python3
+"""Prepare an isolated Atmosphère 1.11.2 source tree for the VI observer."""
+from pathlib import Path
+import shutil
+import sys
+
+root = Path(sys.argv[1]).resolve(strict=True)
+project = Path(__file__).resolve().parent
+if not (root / "libraries/libstratosphere").is_dir():
+    raise SystemExit("Expected an Atmosphère source tree")
+module = root / "stratosphere/liteview-vi"
+module.mkdir(exist_ok=True)
+
+for name in ("Makefile", "system_module.mk"):
+    shutil.copyfile(root / "stratosphere/dmnt" / name, module / name)
+shutil.copytree(project / "source", module / "source", dirs_exist_ok=True)
+shutil.copyfile(project.parent / "capture/bridge.h", module / "source/bridge.h")
+shutil.copyfile(project / "liteview-vi.json", module / "liteview-vi.json")
+
+serialization = root / "libraries/libstratosphere/include/stratosphere/sf/impl/sf_impl_command_serialization.hpp"
+text = serialization.read_text()
+if "g_liteview_child_handle" not in text:
+    anchor = "#include <stratosphere/sf/hipc/sf_hipc_server_session_manager.hpp>"
+    method = (
+        "            NX_CONSTEXPR void SetOutObjectImpl(const HipcRequest &response, "
+        "hipc::ServerSessionManager *manager, cmif::ServiceObjectHolder &&object) {"
+    )
+    assert text.count(anchor) == 1 and text.count(method) == 1
+    text = text.replace(anchor, anchor + """
+
+namespace ams::sf::impl {
+    inline thread_local os::NativeHandle g_liteview_child_handle = os::InvalidNativeHandle;
+}
+""")
+    text = text.replace(method, method + """
+                if constexpr (Index == 0) {
+                    if (g_liteview_child_handle != os::InvalidNativeHandle) {
+                        response.move_handles[Index] = std::exchange(g_liteview_child_handle, os::InvalidNativeHandle);
+                        return;
+                    }
+                }
+""")
+    serialization.write_text(text)
+
+sessions = root / "libraries/libstratosphere/source/sf/hipc/sf_hipc_server_session_manager.cpp"
+text = sessions.read_text()
+if "liteview_copy_request" not in text:
+    old = "        R_TRY(svc::SendSyncRequest(util::GetReference(m_forward_service)->session));"
+    assert text.count(old) == 1
+    text = text.replace(old, """        const auto liteview_copy_request = hipcParseRequest(m_saved_message.GetPointer());
+        const Result forwarded = svc::SendSyncRequest(util::GetReference(m_forward_service)->session);
+        for (u32 i = 0; i < liteview_copy_request.meta.num_copy_handles; ++i) {
+            os::CloseNativeHandle(liteview_copy_request.data.copy_handles[i]);
+        }
+        R_TRY(forwarded);""")
+    sessions.write_text(text)
+
+# The observer consumes neither the software JPEG decoder nor its SDK headers.
+library_make = root / "libraries/libstratosphere/libstratosphere.mk"
+text = library_make.read_text()
+line = "CPPFILES    :=\t$(call FIND_SOURCE_FILES,$(SOURCES),cpp)"
+assert text.count(line) == 1
+skip = "CPPFILES    := $(filter-out decodersrv_software_jpeg_%,$(CPPFILES))"
+if skip not in text:
+    library_make.write_text(text.replace(line, f"{line}\n{skip}"))

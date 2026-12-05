@@ -1,0 +1,1379 @@
+#import <Cocoa/Cocoa.h>
+#import <AVFoundation/AVFoundation.h>
+#import <QuartzCore/QuartzCore.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#import <CoreGraphics/CoreGraphics.h>
+#import <GameController/GameController.h>
+#import <ImageIO/ImageIO.h>
+#import "BindingEditor.h"
+#import "Input.h"
+#import "Screen.h"
+#import "Stream.h"
+#import <pthread.h>
+#import <stdatomic.h>
+
+static NSString *const LVMouseSensitivityKey = @"mouseSensitivityPercent";
+
+enum {
+    LVSoundCapacityFrames = 32768,
+    LVSoundPrebufferFrames = 2400,
+    LVSoundHighWaterFrames = 8192,
+    LVSoundTrimTargetFrames = 3840,
+    LVSoundFadeFrames = 64
+};
+
+@interface LVSound : NSObject
+- (void)play:(NSData *)pcm;
+- (void)stop;
+@property(copy) NSString *issue;
+@end
+@implementation LVSound {
+    AVAudioEngine *_engine;
+    AVAudioSourceNode *_source;
+    AVAudioFormat *_format;
+    pthread_mutex_t _lock;
+    int16_t *_ring;
+    NSUInteger _readPos;
+    NSUInteger _writePos;
+    NSUInteger _count;
+    BOOL _prebuffering;
+    NSUInteger _fadeIn;
+    BOOL _lockReady;
+}
+- (instancetype)init {
+    if ((self = [super init])) {
+        pthread_mutex_init(&_lock, NULL);
+        _lockReady = YES;
+        _ring = calloc((size_t)LVSoundCapacityFrames * 2, sizeof(int16_t));
+        _prebuffering = YES;
+    }
+    return self;
+}
+- (void)dealloc {
+    [self stop];
+    if (_lockReady) pthread_mutex_destroy(&_lock);
+    free(_ring);
+    _ring = NULL;
+}
+- (void)stop {
+    if (_source && _engine) [_engine detachNode:_source];
+    _source = nil;
+    [_engine stop];
+    _engine = nil;
+    if (_lockReady) {
+        pthread_mutex_lock(&_lock);
+        _readPos = _writePos = _count = 0;
+        _prebuffering = YES;
+        _fadeIn = 0;
+        pthread_mutex_unlock(&_lock);
+    }
+}
+- (void)play:(NSData *)pcm {
+    if (_issue || !_ring) return;
+    if (!_engine) {
+        _engine = [AVAudioEngine new];
+        _format = [[AVAudioFormat alloc] initStandardFormatWithSampleRate:48000 channels:2];
+        __unsafe_unretained LVSound *weakSelf = self;
+        _source = [[AVAudioSourceNode alloc] initWithFormat:_format renderBlock:^OSStatus(BOOL *isSilence, const AudioTimeStamp *timestamp, AVAudioFrameCount frameCount, AudioBufferList *outputData) {
+            (void)timestamp;
+            float *outL = (float *)outputData->mBuffers[0].mData;
+            float *outR = (float *)outputData->mBuffers[1].mData;
+            if (!outL || !outR || !frameCount) return noErr;
+            LVSound *s = weakSelf;
+            if (!s || !s->_ring) {
+                memset(outL, 0, frameCount * sizeof(float));
+                memset(outR, 0, frameCount * sizeof(float));
+                *isSilence = YES;
+                return noErr;
+            }
+            pthread_mutex_lock(&s->_lock);
+            if (s->_prebuffering) {
+                if (s->_count < LVSoundPrebufferFrames) {
+                    pthread_mutex_unlock(&s->_lock);
+                    memset(outL, 0, frameCount * sizeof(float));
+                    memset(outR, 0, frameCount * sizeof(float));
+                    *isSilence = YES;
+                    return noErr;
+                }
+                s->_prebuffering = NO;
+                s->_fadeIn = LVSoundFadeFrames;
+            }
+            NSUInteger avail = s->_count;
+            NSUInteger take = MIN((NSUInteger)frameCount, avail);
+            NSUInteger r = s->_readPos;
+            const int16_t *ring = s->_ring;
+            for (NSUInteger i = 0; i < take; i++) {
+                float gain = 1.0f;
+                if (s->_fadeIn > 0) {
+                    gain = (float)(LVSoundFadeFrames - s->_fadeIn + 1) / (float)LVSoundFadeFrames;
+                    s->_fadeIn--;
+                }
+                NSUInteger idx = r * 2;
+                outL[i] = (ring[idx] / 32768.0f) * gain;
+                outR[i] = (ring[idx + 1] / 32768.0f) * gain;
+                r = (r + 1) % LVSoundCapacityFrames;
+            }
+            s->_readPos = r;
+            s->_count -= take;
+            if (take < frameCount) {
+                NSUInteger fadeOut = MIN(take, (NSUInteger)LVSoundFadeFrames);
+                for (NSUInteger k = 0; k < fadeOut; k++) {
+                    float g = (float)(fadeOut - 1 - k) / (float)fadeOut;
+                    NSUInteger pos = take - fadeOut + k;
+                    outL[pos] *= g;
+                    outR[pos] *= g;
+                }
+                memset(outL + take, 0, (frameCount - take) * sizeof(float));
+                memset(outR + take, 0, (frameCount - take) * sizeof(float));
+                s->_prebuffering = YES;
+                s->_fadeIn = LVSoundFadeFrames;
+                if (take == 0) *isSilence = YES;
+            }
+            pthread_mutex_unlock(&s->_lock);
+            return noErr;
+        }];
+        [_engine attachNode:_source];
+        [_engine connect:_source to:_engine.mainMixerNode format:_format];
+        NSError *err = nil;
+        if (![_engine startAndReturnError:&err]) {
+            self.issue = err.localizedDescription;
+            [_engine detachNode:_source];
+            _source = nil;
+            _engine = nil;
+            return;
+        }
+    }
+    NSUInteger samples = pcm.length / 4;
+    if (!samples) return;
+    if (samples > LVSoundCapacityFrames) samples = LVSoundCapacityFrames;
+    const int16_t *p = pcm.bytes;
+    pthread_mutex_lock(&_lock);
+    if (_count + samples > LVSoundHighWaterFrames) {
+        NSUInteger target = (samples < LVSoundTrimTargetFrames) ? (LVSoundTrimTargetFrames - samples) : 0;
+        if (_count > target) {
+            NSUInteger drop = _count - target;
+            _readPos = (_readPos + drop) % LVSoundCapacityFrames;
+            _count -= drop;
+            _fadeIn = LVSoundFadeFrames;
+        }
+    }
+    if (_count + samples > LVSoundCapacityFrames) {
+        NSUInteger drop = (_count + samples) - LVSoundCapacityFrames;
+        _readPos = (_readPos + drop) % LVSoundCapacityFrames;
+        _count -= drop;
+        _fadeIn = LVSoundFadeFrames;
+    }
+    for (NSUInteger i = 0; i < samples; i++) {
+        NSUInteger idx = _writePos * 2;
+        _ring[idx] = p[i * 2];
+        _ring[idx + 1] = p[i * 2 + 1];
+        _writePos = (_writePos + 1) % LVSoundCapacityFrames;
+    }
+    _count += samples;
+    pthread_mutex_unlock(&_lock);
+}
+@end
+
+@interface LVApp : NSObject <NSApplicationDelegate, NSWindowDelegate>
+@property(atomic) NSUInteger generation;
+@property(atomic, copy) NSString *state;
+@property(nonatomic, copy) NSString *autotestPath;
+@property(atomic, copy) NSString *usbMetricsPath;
+@property(atomic, copy) NSString *usbCapturePath;
+@property(atomic, copy) NSString *usbIngress;
+@property(atomic) double usbFps;
+@property(atomic) double usbMbps;
+@property(atomic, copy) NSString *usbCodecLabel;
+@property(atomic) NSUInteger videoCaptureRequest;
+@property(atomic) BOOL usbInputAvailable;
+@property(atomic) BOOL usbHomeAvailable;
+@end
+
+@implementation LVApp {
+    NSWindow *_window;
+    LVScreen *_screen;
+    NSTextField *_status;
+    NSSegmentedControl *_modes;
+    NSButton *_homeButton;
+    NSButton *_oledButton;
+    NSButton *_smaaButton;
+    NSButton *_hudButton;
+    NSMutableArray<NSMenuItem *> *_modeMenuItems;
+    NSMenuItem *_usbMenuItem;
+    NSMenuItem *_demoMenuItem;
+    NSMenuItem *_keyboardMouseItem;
+    NSMenuItem *_gamepadsItem;
+    NSMenuItem *_oledMenuItem;
+    NSMenuItem *_smaaMenuItem;
+    NSMenuItem *_hudMenuItem;
+
+    // Persistent FPS / bitrate corner HUD (key 0)
+    NSVisualEffectView *_statsHudView;
+    NSTextField *_statsHudLabel;
+    BOOL _statsHudVisible;
+
+    // Translucent macOS OSD HUD panel
+    NSPanel *_hudPanel;
+    NSImageView *_hudIcon;
+    NSTextField *_hudTitle;
+    NSTextField *_hudSubtitle;
+    NSTimer *_hudTimer;
+
+    AVPlayer *_movie;
+    AVPlayerItemVideoOutput *_movieOutput;
+    NSTimer *_movieTimer;
+    NSUInteger _movieSeq;
+    CMTime _movieTime;
+    dispatch_queue_t _reader;
+    BOOL _usingUSB;
+    LVInput *_input;
+    LVBindings *_bindings;
+    LVBindingEditor *_bindingEditor;
+    NSTimer *_inputTimer;
+    BOOL _hasConnectedGamepad;
+    NSStackView *_controls;
+    NSArray<NSLayoutConstraint *> *_regular, *_full;
+    id _keyMonitor;
+    id _mouseMonitor;
+    CFTimeInterval _lastMouseMove;
+    BOOL _cursorHiddenByIdle;
+}
+
+- (void)setupHUDPanel {
+    NSRect r = NSMakeRect(0, 0, 420, 84);
+    _hudPanel = [[NSPanel alloc] initWithContentRect:r
+                                           styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
+                                             backing:NSBackingStoreBuffered
+                                               defer:NO];
+    _hudPanel.opaque = NO;
+    _hudPanel.backgroundColor = NSColor.clearColor;
+    _hudPanel.hasShadow = YES;
+    _hudPanel.ignoresMouseEvents = YES;
+    _hudPanel.alphaValue = 0.0;
+    _hudPanel.level = NSFloatingWindowLevel;
+    _hudPanel.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces |
+                                   NSWindowCollectionBehaviorFullScreenAuxiliary |
+                                   NSWindowCollectionBehaviorTransient;
+
+    NSVisualEffectView *fx = [[NSVisualEffectView alloc] initWithFrame:r];
+    fx.material = NSVisualEffectMaterialHUDWindow;
+    fx.blendingMode = NSVisualEffectBlendingModeBehindWindow;
+    fx.state = NSVisualEffectStateActive;
+    fx.appearance = [NSAppearance appearanceNamed:NSAppearanceNameVibrantDark];
+    fx.wantsLayer = YES;
+    fx.layer.cornerRadius = 20.0;
+    fx.layer.cornerCurve = kCACornerCurveContinuous;
+    fx.layer.masksToBounds = YES;
+    fx.layer.borderWidth = 0.75;
+    fx.layer.borderColor = [NSColor colorWithWhite:1.0 alpha:0.22].CGColor;
+    _hudPanel.contentView = fx;
+
+    _hudIcon = [NSImageView new];
+    _hudIcon.translatesAutoresizingMaskIntoConstraints = NO;
+    _hudIcon.contentTintColor = [NSColor colorWithWhite:1.0 alpha:0.94];
+    _hudIcon.imageScaling = NSImageScaleProportionallyUpOrDown;
+    [fx addSubview:_hudIcon];
+
+    _hudTitle = [NSTextField labelWithString:@""];
+    _hudTitle.translatesAutoresizingMaskIntoConstraints = NO;
+    _hudTitle.font = [NSFont systemFontOfSize:16 weight:NSFontWeightSemibold];
+    _hudTitle.textColor = [NSColor colorWithWhite:1.0 alpha:0.96];
+    _hudTitle.lineBreakMode = NSLineBreakByTruncatingTail;
+    [fx addSubview:_hudTitle];
+
+    _hudSubtitle = [NSTextField labelWithString:@""];
+    _hudSubtitle.translatesAutoresizingMaskIntoConstraints = NO;
+    _hudSubtitle.font = [NSFont systemFontOfSize:11.5 weight:NSFontWeightRegular];
+    _hudSubtitle.textColor = [NSColor colorWithWhite:1.0 alpha:0.78];
+    _hudSubtitle.lineBreakMode = NSLineBreakByTruncatingTail;
+    [fx addSubview:_hudSubtitle];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [_hudIcon.leadingAnchor constraintEqualToAnchor:fx.leadingAnchor constant:20],
+        [_hudIcon.centerYAnchor constraintEqualToAnchor:fx.centerYAnchor],
+        [_hudIcon.widthAnchor constraintEqualToConstant:30],
+        [_hudIcon.heightAnchor constraintEqualToConstant:30],
+
+        [_hudTitle.leadingAnchor constraintEqualToAnchor:_hudIcon.trailingAnchor constant:14],
+        [_hudTitle.trailingAnchor constraintEqualToAnchor:fx.trailingAnchor constant:-18],
+        [_hudTitle.topAnchor constraintEqualToAnchor:fx.topAnchor constant:20],
+
+        [_hudSubtitle.leadingAnchor constraintEqualToAnchor:_hudTitle.leadingAnchor],
+        [_hudSubtitle.trailingAnchor constraintEqualToAnchor:_hudTitle.trailingAnchor],
+        [_hudSubtitle.topAnchor constraintEqualToAnchor:_hudTitle.bottomAnchor constant:3],
+    ]];
+}
+
+- (void)positionHUD {
+    if (!_hudPanel || !_window) return;
+    NSRect wf = _window.frame;
+    NSRect hf = _hudPanel.frame;
+    CGFloat x = floor(NSMidX(wf) - NSWidth(hf) * 0.5);
+    CGFloat y = floor(NSMinY(wf) + 52.0);
+    [_hudPanel setFrameOrigin:NSMakePoint(x, y)];
+}
+
+- (void)showHUDTitle:(NSString *)title subtitle:(NSString *)subtitle symbol:(NSString *)symbolName {
+    if (!_hudPanel) return;
+    if (!_hudPanel.parentWindow) [_window addChildWindow:_hudPanel ordered:NSWindowAbove];
+    NSImageSymbolConfiguration *cfg = [NSImageSymbolConfiguration configurationWithPointSize:24 weight:NSFontWeightMedium];
+    NSImage *img = [NSImage imageWithSystemSymbolName:symbolName accessibilityDescription:nil];
+    _hudIcon.image = [img imageWithSymbolConfiguration:cfg];
+    _hudTitle.stringValue = title ?: @"";
+    _hudSubtitle.stringValue = subtitle ?: @"";
+
+    [self positionHUD];
+    [_hudPanel orderFront:nil];
+    [_hudTimer invalidate];
+    _hudTimer = nil;
+
+    [NSAnimationContext runAnimationGroup:^(NSAnimationContext *ctx) {
+        ctx.duration = 0.12;
+        self->_hudPanel.animator.alphaValue = 1.0;
+    } completionHandler:nil];
+
+    __weak typeof(self) weakSelf = self;
+    _hudTimer = [NSTimer scheduledTimerWithTimeInterval:1.6 repeats:NO block:^(NSTimer *timer) {
+        LVApp *strong = weakSelf;
+        if (!strong) return;
+        [NSAnimationContext runAnimationGroup:^(NSAnimationContext *ctx) {
+            ctx.duration = 0.35;
+            strong->_hudPanel.animator.alphaValue = 0.0;
+        } completionHandler:^{
+            if (strong->_hudPanel.alphaValue <= 0.01) [strong->_hudPanel orderOut:nil];
+        }];
+    }];
+}
+
++ (NSString *)symbolForMode:(NSInteger)mode {
+    switch (mode) {
+        case LVUpscaleModeNative: return @"rectangle.inset.filled";
+        case LVUpscaleModeUltraM4:
+        default: return @"wand.and.stars";
+    }
+}
+
+- (void)setupStatsHUD {
+    NSVisualEffectView *fx = [NSVisualEffectView new];
+    fx.translatesAutoresizingMaskIntoConstraints = NO;
+    fx.material = NSVisualEffectMaterialHUDWindow;
+    fx.blendingMode = NSVisualEffectBlendingModeWithinWindow;
+    fx.state = NSVisualEffectStateActive;
+    fx.appearance = [NSAppearance appearanceNamed:NSAppearanceNameVibrantDark];
+    fx.wantsLayer = YES;
+    fx.layer.cornerRadius = 11.0;
+    fx.layer.cornerCurve = kCACornerCurveContinuous;
+    fx.layer.masksToBounds = YES;
+    fx.layer.borderWidth = 0.75;
+    fx.layer.borderColor = [NSColor colorWithWhite:1.0 alpha:0.22].CGColor;
+    fx.hidden = YES;
+
+    NSTextField *label = [NSTextField labelWithString:@"Ожидание кадра"];
+    label.translatesAutoresizingMaskIntoConstraints = NO;
+    label.font = [NSFont monospacedDigitSystemFontOfSize:13 weight:NSFontWeightSemibold];
+    label.textColor = [NSColor colorWithWhite:1.0 alpha:0.96];
+    [fx addSubview:label];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [label.leadingAnchor constraintEqualToAnchor:fx.leadingAnchor constant:12],
+        [label.trailingAnchor constraintEqualToAnchor:fx.trailingAnchor constant:-12],
+        [label.topAnchor constraintEqualToAnchor:fx.topAnchor constant:7],
+        [label.bottomAnchor constraintEqualToAnchor:fx.bottomAnchor constant:-7],
+    ]];
+
+    [_window.contentView addSubview:fx];
+    [NSLayoutConstraint activateConstraints:@[
+        [fx.topAnchor constraintEqualToAnchor:_screen.topAnchor constant:14],
+        [fx.trailingAnchor constraintEqualToAnchor:_screen.trailingAnchor constant:-14],
+    ]];
+    _statsHudView = fx;
+    _statsHudLabel = label;
+}
+
+- (void)updateStatsHUD {
+    if (!_statsHudView || !_statsHudVisible) return;
+    double renderFps = _screen.currentFps;
+    double rxFps = self.usbFps;
+    double mbps = self.usbMbps;
+    NSString *codec = self.usbCodecLabel;
+    NSString *res = _screen.resolutionSummary;
+    NSString *resPart = res.length ? [NSString stringWithFormat:@" · %@", res] : @"";
+    if (_usingUSB && codec.length) {
+        double fps = rxFps > 0.5 ? rxFps : renderFps;
+        _statsHudLabel.stringValue = [NSString stringWithFormat:@"%@%@ · %.1f к/с · %.1f Мбит/с", codec, resPart, fps, mbps];
+    } else if (_usingUSB) {
+        _statsHudLabel.stringValue = res.length
+            ? [NSString stringWithFormat:@"USB · %@ · ожидание потока", res]
+            : @"USB · ожидание потока";
+    } else if (renderFps > 0.5) {
+        _statsHudLabel.stringValue = res.length
+            ? [NSString stringWithFormat:@"%@ · %.1f к/с", res, renderFps]
+            : [NSString stringWithFormat:@"%.1f к/с", renderFps];
+    } else {
+        _statsHudLabel.stringValue = @"Ожидание кадра";
+    }
+}
+
+- (void)updateDisplayInfo {
+    NSScreen *scr = _window.screen ?: NSScreen.mainScreen;
+    if (!scr) return;
+    CGDirectDisplayID did = [scr.deviceDescription[@"NSScreenNumber"] unsignedIntValue];
+    CGDisplayModeRef dm = CGDisplayCopyDisplayMode(did);
+    if (dm) {
+        size_t pw = CGDisplayModeGetPixelWidth(dm);
+        size_t ph = CGDisplayModeGetPixelHeight(dm);
+        double hz = CGDisplayModeGetRefreshRate(dm);
+        CFRelease(dm);
+        if (hz > 0.5) {
+            _screen.displayInfo = [NSString stringWithFormat:@"Экран %zu×%zu@%.0f Гц", pw, ph, hz];
+        } else {
+            _screen.displayInfo = [NSString stringWithFormat:@"Экран %zu×%zu", pw, ph];
+        }
+    }
+}
+
+- (void)updateModeUI {
+    NSInteger m = _screen.mode;
+    BOOL oled = _screen.oledColors;
+    BOOL smaa = _screen.smaaEnabled;
+    _modes.selectedSegment = m;
+    _oledButton.state = oled ? NSControlStateValueOn : NSControlStateValueOff;
+    _smaaButton.state = smaa ? NSControlStateValueOn : NSControlStateValueOff;
+    _hudButton.state = _statsHudVisible ? NSControlStateValueOn : NSControlStateValueOff;
+    for (NSMenuItem *item in _modeMenuItems) {
+        item.state = (item.tag == m) ? NSControlStateValueOn : NSControlStateValueOff;
+    }
+    _oledMenuItem.state = oled ? NSControlStateValueOn : NSControlStateValueOff;
+    _smaaMenuItem.state = smaa ? NSControlStateValueOn : NSControlStateValueOff;
+    _hudMenuItem.state = _statsHudVisible ? NSControlStateValueOn : NSControlStateValueOff;
+}
+
+- (void)selectMode:(NSInteger)mode showHUD:(BOOL)showHUD {
+    if (mode < 0 || mode > LVUpscaleModeUltraM4) return;
+    _screen.mode = mode;
+    [self updateModeUI];
+    if (showHUD) {
+        [self showHUDTitle:[LVScreen modeTitle:mode]
+                  subtitle:[LVScreen modeSubtitle:mode oled:_screen.oledColors smaa:_screen.smaaEnabled]
+                    symbol:[LVApp symbolForMode:mode]];
+    }
+}
+
+- (void)setOled:(BOOL)oled showHUD:(BOOL)showHUD {
+    _screen.oledColors = oled;
+    [self updateModeUI];
+    if (showHUD) {
+        [self showHUDTitle:(oled ? @"3 · OLED Цвета: Вкл" : @"3 · OLED Цвета: Выкл")
+                  subtitle:[LVScreen modeSubtitle:_screen.mode oled:oled smaa:_screen.smaaEnabled]
+                    symbol:@"sun.max.fill"];
+    }
+}
+
+- (void)setSmaa:(BOOL)smaa showHUD:(BOOL)showHUD {
+    _screen.smaaEnabled = smaa;
+    [self updateModeUI];
+    if (showHUD) {
+        [self showHUDTitle:(smaa ? @"4 · SMAA: Вкл" : @"4 · SMAA: Выкл")
+                  subtitle:[LVScreen modeSubtitle:_screen.mode oled:_screen.oledColors smaa:smaa]
+                    symbol:@"sparkles"];
+    }
+}
+
+- (void)setStatsHudVisible:(BOOL)visible showHUD:(BOOL)showHUD {
+    _statsHudVisible = visible;
+    _statsHudView.hidden = !visible;
+    [self updateStatsHUD];
+    [self updateModeUI];
+    if (showHUD) {
+        [self showHUDTitle:(visible ? @"0 · HUD: Вкл" : @"0 · HUD: Выкл")
+                  subtitle:@"FPS и битрейт поверх видео"
+                    symbol:@"speedometer"];
+    }
+}
+
+- (void)applicationDidFinishLaunching:(NSNotification *)note {
+    [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+
+    NSMenu *bar = [NSMenu new];
+    NSMenuItem *appItem = [NSMenuItem new]; [bar addItem:appItem];
+    NSMenu *appMenu = [NSMenu new]; appItem.submenu = appMenu;
+    [appMenu addItemWithTitle:@"Завершить LiteView" action:@selector(terminate:) keyEquivalent:@"q"];
+
+    NSMenuItem *sourceItem = [[NSMenuItem alloc] initWithTitle:@"Источник" action:nil keyEquivalent:@""];
+    NSMenu *source = [[NSMenu alloc] initWithTitle:@"Источник"];
+    sourceItem.submenu = source;
+    [bar addItem:sourceItem];
+    _usbMenuItem = [source addItemWithTitle:@"USB" action:@selector(usb:) keyEquivalent:@""];
+    _usbMenuItem.target = self;
+    _demoMenuItem = [source addItemWithTitle:@"Демо" action:@selector(demo:) keyEquivalent:@""];
+    _demoMenuItem.target = self;
+
+    NSMenuItem *inputItem = [[NSMenuItem alloc] initWithTitle:@"Управление" action:nil keyEquivalent:@""];
+    NSMenu *inputMenu = [[NSMenu alloc] initWithTitle:@"Управление"];
+    inputItem.submenu = inputMenu;
+    [bar addItem:inputItem];
+    NSMenuItem *homeItem = [inputMenu addItemWithTitle:@"Домой (Home)" action:@selector(pressHome:) keyEquivalent:@"h"];
+    homeItem.target = self;
+    homeItem.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
+    [inputMenu addItemWithTitle:@"Настроить управление…" action:@selector(editBindings:) keyEquivalent:@""].target = self;
+    [inputMenu addItem:[NSMenuItem separatorItem]];
+    _keyboardMouseItem = [inputMenu addItemWithTitle:@"Захватить клавиатуру и мышь"
+                                              action:@selector(toggleKeyboardMouse:) keyEquivalent:@"i"];
+    _keyboardMouseItem.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
+    _keyboardMouseItem.target = self;
+    _gamepadsItem = [inputMenu addItemWithTitle:@"Передавать геймпады Mac"
+                                         action:@selector(toggleGamepadForwarding:) keyEquivalent:@"g"];
+    _gamepadsItem.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
+    _gamepadsItem.target = self;
+    _gamepadsItem.state = NSControlStateValueOn;
+    NSMenuItem *releaseInputItem = [inputMenu addItemWithTitle:@"Вернуть управление Switch"
+                                                      action:@selector(returnSwitchControls:) keyEquivalent:@"u"];
+    releaseInputItem.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
+    releaseInputItem.target = self;
+
+    _input = [LVInput new];
+    _input.gamepadForwarding = YES;
+    _bindings = [LVBindings restore];
+    [_input setBindings:_bindings];
+    _hasConnectedGamepad = GCController.controllers.count > 0;
+    [NSNotificationCenter.defaultCenter addObserverForName:GCControllerDidConnectNotification
+                                                    object:nil
+                                                     queue:NSOperationQueue.mainQueue
+                                                usingBlock:^(NSNotification *n) {
+        self->_hasConnectedGamepad = YES;
+        if (self.usbInputAvailable && self->_input.isGamepadForwarding) {
+            [self->_input sampleForeground:[self inputForeground]];
+        }
+    }];
+    [NSNotificationCenter.defaultCenter addObserverForName:GCControllerDidDisconnectNotification
+                                                    object:nil
+                                                     queue:NSOperationQueue.mainQueue
+                                                usingBlock:^(NSNotification *n) {
+        self->_hasConnectedGamepad = GCController.controllers.count > 0;
+        if (self.usbInputAvailable) [self->_input sampleForeground:[self inputForeground]];
+    }];
+
+    NSMenuItem *mouseSensitivityItem = [inputMenu addItemWithTitle:@"Чувствительность мыши" action:nil keyEquivalent:@""];
+    NSMenu *mouseSensitivity = [[NSMenu alloc] initWithTitle:mouseSensitivityItem.title];
+    mouseSensitivityItem.submenu = mouseSensitivity;
+    const NSInteger savedSensitivity = [NSUserDefaults.standardUserDefaults integerForKey:LVMouseSensitivityKey];
+    const NSInteger activeSensitivity = savedSensitivity >= 50 && savedSensitivity <= 400 ? savedSensitivity : 100;
+    [_input setMouseSensitivity:activeSensitivity / 100.0];
+    for (NSNumber *percent in @[@50, @75, @100, @125, @150, @200, @250, @300, @400]) {
+        NSMenuItem *choice = [mouseSensitivity addItemWithTitle:[NSString stringWithFormat:@"%ld%%", (long)percent.integerValue]
+                                                         action:@selector(setMouseSensitivityFromMenu:) keyEquivalent:@""];
+        choice.tag = percent.integerValue;
+        choice.target = self;
+        choice.state = percent.integerValue == activeSensitivity ? NSControlStateValueOn : NSControlStateValueOff;
+    }
+
+    NSMenuItem *viewItem = [NSMenuItem new]; [bar addItem:viewItem];
+    NSMenu *view = [NSMenu new]; view.title = @"Просмотр"; viewItem.submenu = view;
+    [view addItemWithTitle:@"Открыть видео…" action:@selector(openMovie:) keyEquivalent:@"o"].target = self;
+    NSMenuItem *capture = [view addItemWithTitle:@"Диагностика USB · записать 5 секунд видео"
+                                         action:@selector(captureUSBVideo:) keyEquivalent:@"d"];
+    capture.target = self;
+    capture.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
+    [view addItem:[NSMenuItem separatorItem]];
+
+    _modeMenuItems = [NSMutableArray array];
+    NSArray *names = [LVScreen modeNames];
+    for (NSInteger i = 0; i < (NSInteger)names.count; i++) {
+        NSString *title = [NSString stringWithFormat:@"%ld · %@", (long)(i + 1), names[i]];
+        NSMenuItem *m = [view addItemWithTitle:title action:@selector(menuMode:) keyEquivalent:[@(i + 1) stringValue]];
+        m.tag = i; m.target = self;
+        [_modeMenuItems addObject:m];
+    }
+    [view addItem:[NSMenuItem separatorItem]];
+    _oledMenuItem = [view addItemWithTitle:@"3 · OLED Цвета" action:@selector(toggleOLED:) keyEquivalent:@"3"];
+    _oledMenuItem.target = self;
+    _smaaMenuItem = [view addItemWithTitle:@"4 · SMAA" action:@selector(toggleSMAA:) keyEquivalent:@"4"];
+    _smaaMenuItem.target = self;
+    _hudMenuItem = [view addItemWithTitle:@"0 · HUD (FPS и битрейт)" action:@selector(toggleStatsHUD:) keyEquivalent:@"0"];
+    _hudMenuItem.target = self;
+    NSMenuItem *fs = [view addItemWithTitle:@"Полный экран" action:@selector(toggleFullScreen:) keyEquivalent:@"f"];
+    fs.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagControl;
+    NSApp.mainMenu = bar;
+
+    _reader = dispatch_queue_create("LiteView.receiver", DISPATCH_QUEUE_SERIAL);
+    _window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 1140, 680)
+                                          styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable
+                                            backing:NSBackingStoreBuffered defer:NO];
+    _window.title = @"LiteView";
+    _window.minSize = NSMakeSize(920, 500);
+    _window.collectionBehavior = NSWindowCollectionBehaviorFullScreenPrimary;
+    _window.acceptsMouseMovedEvents = YES;
+    _window.delegate = self;
+
+    NSView *root = _window.contentView;
+    _screen = [[LVScreen alloc] initWithFrame:CGRectZero];
+    _screen.translatesAutoresizingMaskIntoConstraints = NO;
+    [root addSubview:_screen];
+
+    NSButton *demo = [NSButton buttonWithTitle:@"Демо" target:self action:@selector(demo:)];
+    NSButton *usb = [NSButton buttonWithTitle:@"USB" target:self action:@selector(usb:)];
+    NSButton *file = [NSButton buttonWithTitle:@"Открыть видео…" target:self action:@selector(openMovie:)];
+    _homeButton = [NSButton buttonWithTitle:@"Домой" target:self action:@selector(pressHome:)];
+    _homeButton.enabled = NO;
+    _homeButton.toolTip = @"Требуется USB-подключение к Switch с модулем LiteView";
+
+    NSArray *segLabels = @[@"1 Оригинал", @"2 Ultra M4"];
+    _modes = [NSSegmentedControl segmentedControlWithLabels:segLabels
+                                               trackingMode:NSSegmentSwitchTrackingSelectOne
+                                                     target:self
+                                                     action:@selector(mode:)];
+    _modes.selectedSegment = LVUpscaleModeUltraM4;
+
+    _oledButton = [NSButton buttonWithTitle:@"3 · OLED" target:self action:@selector(toggleOLED:)];
+    [_oledButton setButtonType:NSButtonTypePushOnPushOff];
+    _oledButton.bezelStyle = NSBezelStyleRounded;
+
+    _smaaButton = [NSButton buttonWithTitle:@"4 · SMAA" target:self action:@selector(toggleSMAA:)];
+    [_smaaButton setButtonType:NSButtonTypePushOnPushOff];
+    _smaaButton.bezelStyle = NSBezelStyleRounded;
+
+    _hudButton = [NSButton buttonWithTitle:@"0 · HUD" target:self action:@selector(toggleStatsHUD:)];
+    [_hudButton setButtonType:NSButtonTypePushOnPushOff];
+    _hudButton.bezelStyle = NSBezelStyleRounded;
+
+    NSStackView *controls = [NSStackView stackViewWithViews:@[demo, usb, _homeButton, file, _modes, _oledButton, _smaaButton, _hudButton]];
+    _controls = controls;
+    controls.spacing = 8;
+    controls.translatesAutoresizingMaskIntoConstraints = NO;
+    [root addSubview:controls];
+
+    _status = [NSTextField labelWithString:@""];
+    _status.font = [NSFont monospacedDigitSystemFontOfSize:11 weight:NSFontWeightRegular];
+    _status.translatesAutoresizingMaskIntoConstraints = NO;
+    _status.lineBreakMode = NSLineBreakByTruncatingTail;
+    [root addSubview:_status];
+
+    _regular = @[
+        [_screen.topAnchor constraintEqualToAnchor:controls.bottomAnchor constant:8],
+        [_screen.bottomAnchor constraintEqualToAnchor:_status.topAnchor constant:-5]
+    ];
+    _full = @[
+        [_screen.topAnchor constraintEqualToAnchor:root.topAnchor],
+        [_screen.bottomAnchor constraintEqualToAnchor:root.bottomAnchor]
+    ];
+    [NSLayoutConstraint activateConstraints:_regular];
+    [NSLayoutConstraint activateConstraints:@[
+        [controls.leadingAnchor constraintEqualToAnchor:root.leadingAnchor constant:12],
+        [controls.topAnchor constraintEqualToAnchor:root.topAnchor constant:8],
+        [controls.trailingAnchor constraintLessThanOrEqualToAnchor:root.trailingAnchor constant:-12],
+        [_screen.leadingAnchor constraintEqualToAnchor:root.leadingAnchor],
+        [_screen.trailingAnchor constraintEqualToAnchor:root.trailingAnchor],
+        [_status.leadingAnchor constraintEqualToAnchor:root.leadingAnchor constant:12],
+        [_status.trailingAnchor constraintEqualToAnchor:root.trailingAnchor constant:-12],
+        [_status.bottomAnchor constraintEqualToAnchor:root.bottomAnchor constant:-5]
+    ]];
+
+    [self setupHUDPanel];
+    [self setupStatsHUD];
+    [self updateDisplayInfo];
+    [self updateModeUI];
+
+    [_window center];
+    [_window makeKeyAndOrderFront:nil];
+    [NSApp activateIgnoringOtherApps:YES];
+
+    // Layout-independent number-key shortcuts (1..2 presets, 3 OLED, 4 SMAA, 0 HUD).
+    __weak typeof(self) weakSelf = self;
+    NSEventMask keyMask = NSEventMaskKeyDown | NSEventMaskKeyUp | NSEventMaskFlagsChanged;
+    _keyMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:keyMask handler:^NSEvent *(NSEvent *event) {
+        LVApp *strong = weakSelf;
+        if (!strong || NSApp.modalWindow != nil || strong->_window.attachedSheet) return event;
+        if (strong->_input.isMouseCaptured) {
+            if (event.type == NSEventTypeKeyDown && event.keyCode == 53) {
+                [strong releaseKeyboardMouse];
+                return nil;
+            }
+            if (event.type == NSEventTypeKeyDown && (event.modifierFlags & NSEventModifierFlagCommand)) return event;
+            return [strong->_input handleEvent:event] ? nil : event;
+        }
+        if (event.type != NSEventTypeKeyDown) return event;
+        NSEventModifierFlags mods = event.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagControl | NSEventModifierFlagOption);
+        if (mods != 0) return event;
+
+        NSInteger targetMode = -1;
+        BOOL toggleOled = NO;
+        BOOL toggleSmaa = NO;
+        BOOL toggleHud = NO;
+        switch (event.keyCode) {
+            case 18: case 83: targetMode = LVUpscaleModeNative; break;  // 1
+            case 19: case 84: targetMode = LVUpscaleModeUltraM4; break; // 2
+            case 20: case 85: toggleOled = YES; break;                  // 3
+            case 21: case 86: toggleSmaa = YES; break;                  // 4
+            case 29: case 82: toggleHud = YES; break;                   // 0
+            default: break;
+        }
+        if (targetMode >= 0) {
+            if (!event.isARepeat) [strong selectMode:targetMode showHUD:YES];
+            return nil;
+        }
+        if (toggleOled) {
+            if (!event.isARepeat) [strong setOled:!strong->_screen.oledColors showHUD:YES];
+            return nil;
+        }
+        if (toggleSmaa) {
+            if (!event.isARepeat) [strong setSmaa:!strong->_screen.smaaEnabled showHUD:YES];
+            return nil;
+        }
+        if (toggleHud) {
+            if (!event.isARepeat) [strong setStatsHudVisible:!strong->_statsHudVisible showHUD:YES];
+            return nil;
+        }
+        return event;
+    }];
+
+    _lastMouseMove = CACurrentMediaTime();
+    NSEventMask mouseMask = NSEventMaskMouseMoved |
+                            NSEventMaskLeftMouseDragged |
+                            NSEventMaskRightMouseDragged |
+                            NSEventMaskOtherMouseDragged |
+                            NSEventMaskScrollWheel |
+                            NSEventMaskLeftMouseDown | NSEventMaskLeftMouseUp |
+                            NSEventMaskRightMouseDown | NSEventMaskRightMouseUp |
+                            NSEventMaskOtherMouseDown | NSEventMaskOtherMouseUp;
+    _mouseMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:mouseMask handler:^NSEvent *(NSEvent *event) {
+        LVApp *strong = weakSelf;
+        if (!strong) return event;
+        [strong noteMouseActivity];
+        return [strong->_input handleEvent:event] ? nil : event;
+    }];
+
+    _inputTimer = [NSTimer timerWithTimeInterval:1.0 / 120.0 repeats:YES block:^(NSTimer *timer) {
+        LVApp *strong = weakSelf;
+        if (!strong || !strong.usbInputAvailable) return;
+        if ((strong->_input.isGamepadForwarding && strong->_hasConnectedGamepad) || strong->_input.isMouseCaptured) {
+            [strong->_input sampleForeground:[strong inputForeground]];
+        }
+    }];
+    [NSRunLoop.mainRunLoop addTimer:_inputTimer forMode:NSRunLoopCommonModes];
+
+    [NSTimer scheduledTimerWithTimeInterval:0.25 repeats:YES block:^(NSTimer *timer) {
+        NSString *status = self->_usingUSB && self.usbIngress.length ? self.usbIngress : self.state;
+        self->_status.stringValue = [NSString stringWithFormat:@"%@   %@", status ?: @"", self->_screen.details ?: @""];
+        self->_status.toolTip = self->_status.stringValue;
+        [self updateStatsHUD];
+        [self updateIdleCursor];
+    }];
+
+    if (self.usbMetricsPath.length) {
+        [self usb:nil];
+    } else {
+        [self demo:nil];
+    }
+
+    if (self.autotestPath.length) {
+        [self runAutotestSequence];
+    } else {
+        [self showHUDTitle:[LVScreen modeTitle:_screen.mode]
+                  subtitle:[LVScreen modeSubtitle:_screen.mode oled:_screen.oledColors smaa:_screen.smaaEnabled]
+                    symbol:[LVApp symbolForMode:_screen.mode]];
+    }
+}
+
+- (void)runAutotestSequence {
+    NSArray *steps = @[
+        @{@"mode": @(LVUpscaleModeNative), @"oled": @NO, @"sec": @2.6},
+        @{@"mode": @(LVUpscaleModeUltraM4), @"oled": @NO, @"sec": @2.6},
+        @{@"mode": @(LVUpscaleModeUltraM4), @"oled": @YES, @"sec": @2.6},
+    ];
+    NSMutableArray *results = [NSMutableArray array];
+    __block NSUInteger idx = 0;
+    __block void (^runStep)(void) = nil;
+    __weak typeof(self) weakSelf = self;
+
+    runStep = ^{
+        LVApp *strong = weakSelf;
+        if (!strong) { runStep = nil; return; }
+        if (idx >= steps.count) {
+            runStep = nil;
+            NSData *json = [NSJSONSerialization dataWithJSONObject:results options:NSJSONWritingPrettyPrinted error:nil];
+            [json writeToFile:strong.autotestPath atomically:YES];
+            [NSApp terminate:nil];
+            return;
+        }
+        NSDictionary *step = steps[idx];
+        NSInteger m = [step[@"mode"] integerValue];
+        BOOL oled = [step[@"oled"] boolValue];
+        double sec = [step[@"sec"] doubleValue];
+        [strong setOled:oled showHUD:NO];
+        [strong selectMode:m showHUD:YES];
+
+        void (^nextBlock)(void) = runStep;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(sec * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            NSMutableDictionary *snap = [[strong->_screen metricsSnapshot] mutableCopy];
+            snap[@"oledColors"] = @(oled);
+            snap[@"stepIndex"] = @(idx);
+            [results addObject:snap];
+            idx++;
+            if (nextBlock) nextBlock();
+        });
+    };
+    dispatch_async(dispatch_get_main_queue(), runStep);
+}
+
+- (void)noteMouseActivity {
+    _lastMouseMove = CACurrentMediaTime();
+    if (_cursorHiddenByIdle) {
+        _cursorHiddenByIdle = NO;
+        [NSCursor setHiddenUntilMouseMoves:NO];
+    }
+}
+
+- (void)updateIdleCursor {
+    if (_input.isMouseCaptured) return;
+    BOOL active = [NSApp isActive] && _window.isKeyWindow && _window.visible && NSApp.modalWindow == nil;
+    if (!active) {
+        [self noteMouseActivity];
+        return;
+    }
+    NSPoint loc = [_window mouseLocationOutsideOfEventStream];
+    NSPoint pt = [_screen convertPoint:loc fromView:nil];
+    BOOL overVideo = NSPointInRect(pt, _screen.bounds);
+    if (!overVideo) {
+        [self noteMouseActivity];
+        return;
+    }
+    if (!_cursorHiddenByIdle && (CACurrentMediaTime() - _lastMouseMove >= 2.0)) {
+        _cursorHiddenByIdle = YES;
+        [NSCursor setHiddenUntilMouseMoves:YES];
+    }
+}
+
+- (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)sender { return YES; }
+
+- (BOOL)inputForeground {
+    return NSApp.isActive && _window.isKeyWindow && NSApp.modalWindow == nil && !_window.attachedSheet;
+}
+
+- (BOOL)validateMenuItem:(NSMenuItem *)item {
+    if (item.action == @selector(pressHome:)) return self.usbHomeAvailable && !_bindingEditor;
+    if (item.action == @selector(editBindings:)) return !_bindingEditor;
+    if (item.action == @selector(returnSwitchControls:)) return _input.isGamepadForwarding || _input.isMouseCaptured;
+    if (item == _keyboardMouseItem || item == _gamepadsItem) return self.usbInputAvailable && !_bindingEditor;
+    return YES;
+}
+
+- (void)toggleGamepadForwarding:(id)sender {
+    if (!self.usbInputAvailable || _bindingEditor) return;
+    _input.gamepadForwarding = !_input.isGamepadForwarding;
+    _gamepadsItem.state = _input.isGamepadForwarding ? NSControlStateValueOn : NSControlStateValueOff;
+    [_input sampleForeground:[self inputForeground]];
+}
+
+- (void)returnSwitchControls:(id)sender {
+    _input.gamepadForwarding = NO;
+    _gamepadsItem.state = NSControlStateValueOff;
+    [self pauseInput];
+}
+
+- (void)pressHome:(id)sender {
+    if (self.usbHomeAvailable && !_bindingEditor) [_input pulseHome];
+}
+
+- (void)editBindings:(id)sender {
+    if (_bindingEditor) return;
+    [self pauseInput];
+    _bindingEditor = [[LVBindingEditor alloc] initWithBindings:_bindings];
+    __weak typeof(self) weakSelf = self;
+    [_bindingEditor presentForWindow:_window completion:^(LVBindings *bindings) {
+        LVApp *strong = weakSelf;
+        if (!strong) return;
+        if (bindings) {
+            [bindings save];
+            strong->_bindings = bindings;
+            [strong->_input setBindings:bindings];
+        }
+        strong->_bindingEditor = nil;
+    }];
+}
+
+- (void)setMouseSensitivityFromMenu:(NSMenuItem *)item {
+    [_input setMouseSensitivity:item.tag / 100.0];
+    [NSUserDefaults.standardUserDefaults setInteger:item.tag forKey:LVMouseSensitivityKey];
+    for (NSMenuItem *choice in item.menu.itemArray)
+        choice.state = choice == item ? NSControlStateValueOn : NSControlStateValueOff;
+}
+
+- (void)toggleKeyboardMouse:(id)sender {
+    if (_input.isMouseCaptured) {
+        [self releaseKeyboardMouse];
+    } else if (self.usbInputAvailable && [self inputForeground]) {
+        [self noteMouseActivity];
+        if ([_input captureMouse]) {
+            NSRect center = NSMakeRect(NSMidX(_screen.bounds), NSMidY(_screen.bounds), 0, 0);
+            NSPoint point = [_window convertRectToScreen:[_screen convertRect:center toView:nil]].origin;
+            CGWarpMouseCursorPosition(CGPointMake(point.x, NSMaxY(NSScreen.screens.firstObject.frame) - point.y));
+            _keyboardMouseItem.title = @"Освободить клавиатуру и мышь (Esc)";
+        } else {
+            NSBeep();
+        }
+    }
+}
+
+- (void)releaseKeyboardMouse {
+    [_input releaseMouse];
+    _keyboardMouseItem.title = @"Захватить клавиатуру и мышь";
+}
+
+- (void)pauseInput {
+    [self releaseKeyboardMouse];
+    [_input sampleForeground:NO];
+    [self noteMouseActivity];
+}
+
+- (void)applicationDidResignActive:(NSNotification *)note { [self pauseInput]; }
+- (void)applicationWillTerminate:(NSNotification *)note {
+    [self pauseInput];
+    self.generation += 1;
+    [_inputTimer invalidate];
+    if (_keyMonitor) { [NSEvent removeMonitor:_keyMonitor]; _keyMonitor = nil; }
+    if (_mouseMonitor) { [NSEvent removeMonitor:_mouseMonitor]; _mouseMonitor = nil; }
+}
+
+- (void)windowDidResignKey:(NSNotification *)note { [self pauseInput]; }
+- (void)windowDidResize:(NSNotification *)note { [self positionHUD]; [self updateDisplayInfo]; }
+- (void)windowDidMove:(NSNotification *)note { [self positionHUD]; }
+- (void)windowDidChangeScreen:(NSNotification *)note { [self positionHUD]; [self updateDisplayInfo]; }
+
+- (void)windowWillEnterFullScreen:(NSNotification *)note {
+    [NSLayoutConstraint deactivateConstraints:_regular];
+    [NSLayoutConstraint activateConstraints:_full];
+    _controls.hidden = YES; _status.hidden = YES;
+}
+- (void)windowDidExitFullScreen:(NSNotification *)note {
+    [NSLayoutConstraint deactivateConstraints:_full];
+    [NSLayoutConstraint activateConstraints:_regular];
+    _controls.hidden = NO; _status.hidden = NO;
+    [self positionHUD];
+    [self updateDisplayInfo];
+}
+
+- (void)menuMode:(NSMenuItem *)item { [self selectMode:item.tag showHUD:YES]; }
+- (void)mode:(id)sender { [self selectMode:_modes.selectedSegment showHUD:YES]; }
+- (void)toggleOLED:(id)sender { [self setOled:!_screen.oledColors showHUD:YES]; }
+- (void)toggleSMAA:(id)sender { [self setSmaa:!_screen.smaaEnabled showHUD:YES]; }
+- (void)toggleStatsHUD:(id)sender { [self setStatsHudVisible:!_statsHudVisible showHUD:YES]; }
+
+- (NSUInteger)nextSource {
+    [self pauseInput];
+    _usingUSB = NO;
+    self.usbInputAvailable = NO;
+    self.usbHomeAvailable = NO;
+    _homeButton.enabled = NO;
+    _usbMenuItem.state = NSControlStateValueOff;
+    _demoMenuItem.state = NSControlStateValueOff;
+    [_movie pause]; [_movieTimer invalidate]; _movieTimer = nil; _movie = nil; _movieOutput = nil;
+    self.generation += 1;
+    _screen.generation = self.generation;
+    _screen.details = @"Ожидание кадра";
+    return self.generation;
+}
+
+- (void)openMovie:(id)sender {
+    [self pauseInput];
+    NSOpenPanel *panel = [NSOpenPanel openPanel];
+    panel.allowedContentTypes = @[UTTypeMovie, UTTypeMPEG4Movie, UTTypeQuickTimeMovie];
+    if ([panel runModal] != NSModalResponseOK) return;
+    NSUInteger gen = [self nextSource];
+    AVPlayerItem *item = [AVPlayerItem playerItemWithURL:panel.URL];
+    _movieOutput = [[AVPlayerItemVideoOutput alloc] initWithPixelBufferAttributes:@{
+        (id)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange),
+        (id)kCVPixelBufferMetalCompatibilityKey: @YES
+    }];
+    [item addOutput:_movieOutput];
+    _movie = [AVPlayer playerWithPlayerItem:item];
+    _movieTime = kCMTimeInvalid;
+    _movieSeq = 0;
+    self.state = panel.URL.lastPathComponent;
+    [_movie play];
+    _movieTimer = [NSTimer timerWithTimeInterval:1.0 / 120 repeats:YES block:^(NSTimer *timer) {
+        if (self.generation != gen) return;
+        if (item.status == AVPlayerItemStatusFailed) { self.state = item.error.localizedDescription; [timer invalidate]; return; }
+        double arrival = CACurrentMediaTime();
+        CMTime t = [self->_movieOutput itemTimeForHostTime:arrival];
+        if (![self->_movieOutput hasNewPixelBufferForItemTime:t]) {
+            if (self->_movie.rate == 0 && CMTIME_IS_NUMERIC(item.duration) &&
+                CMTimeGetSeconds(item.duration) - CMTimeGetSeconds(item.currentTime) < 0.05) {
+                [timer invalidate]; self.state = @"Видео завершено";
+            }
+            return;
+        }
+        CMTime actual = kCMTimeInvalid;
+        CVPixelBufferRef p = [self->_movieOutput copyPixelBufferForItemTime:t itemTimeForDisplay:&actual];
+        if (p) {
+            if (!CMTIME_IS_NUMERIC(actual)) actual = t;
+            if (CMTIME_IS_NUMERIC(self->_movieTime) && CMTimeGetSeconds(CMTimeSubtract(actual, self->_movieTime)) > 0.065) self->_movieSeq++;
+            self->_movieTime = actual;
+            [self->_screen submit:p pts:(uint64_t)MAX(0, CMTimeGetSeconds(actual) * 1000000) sequence:self->_movieSeq++ arrival:arrival generation:gen];
+            CFRelease(p);
+        }
+    }];
+    [NSRunLoop.mainRunLoop addTimer:_movieTimer forMode:NSRunLoopCommonModes];
+}
+
+- (void)demo:(id)sender { [self stream:NO]; }
+- (void)usb:(id)sender { [self stream:YES]; }
+
+- (void)captureUSBVideo:(id)sender {
+    if (!_usingUSB) [self usb:nil];
+    self.videoCaptureRequest++;
+    self.state = @"Диагностика USB · жду ключевой кадр";
+}
+
+static CVPixelBufferRef decodeJPEGToBGRA(NSData *jpeg) {
+    if (!jpeg.length) return NULL;
+    CGImageSourceRef src = CGImageSourceCreateWithData((__bridge CFDataRef)jpeg, NULL);
+    if (!src) return NULL;
+    CGImageRef cg = CGImageSourceCreateImageAtIndex(src, 0, NULL);
+    CFRelease(src);
+    if (!cg) return NULL;
+
+    size_t w = CGImageGetWidth(cg);
+    size_t h = CGImageGetHeight(cg);
+    if (!w || !h) {
+        CGImageRelease(cg);
+        return NULL;
+    }
+
+    NSDictionary *attrs = @{
+        (id)kCVPixelBufferIOSurfacePropertiesKey: @{},
+        (id)kCVPixelBufferMetalCompatibilityKey: @YES,
+    };
+    CVPixelBufferRef pb = NULL;
+    CVReturn cr = CVPixelBufferCreate(kCFAllocatorDefault, w, h, kCVPixelFormatType_32BGRA,
+                                      (__bridge CFDictionaryRef)attrs, &pb);
+    if (cr != kCVReturnSuccess || !pb) {
+        CGImageRelease(cg);
+        return NULL;
+    }
+
+    CVPixelBufferLockBaseAddress(pb, 0);
+    void *base = CVPixelBufferGetBaseAddress(pb);
+    size_t bpr = CVPixelBufferGetBytesPerRow(pb);
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    CGContextRef ctx = CGBitmapContextCreate(base, w, h, 8, bpr, cs,
+                                             kCGBitmapByteOrder32Little | kCGImageAlphaPremultipliedFirst);
+    CGColorSpaceRelease(cs);
+    if (ctx) {
+        CGContextSetBlendMode(ctx, kCGBlendModeCopy);
+        CGContextDrawImage(ctx, CGRectMake(0, 0, w, h), cg);
+        CGContextRelease(ctx);
+    }
+    CVPixelBufferUnlockBaseAddress(pb, 0);
+    CGImageRelease(cg);
+    if (!ctx) {
+        CVPixelBufferRelease(pb);
+        return NULL;
+    }
+    return pb;
+}
+
+static void videoPacketHeader(uint8_t header[20], uint8_t kind, uint64_t pts, uint32_t size) {
+    memset(header, 0, 20);
+    memcpy(header, "LV01", 4);
+    header[4] = kind;
+    uint32_t length = CFSwapInt32HostToLittle(size);
+    uint64_t timestamp = CFSwapInt64HostToLittle(pts);
+    memcpy(header + 8, &length, 4);
+    memcpy(header + 12, &timestamp, 8);
+}
+
+static void appendVideoPacket(NSMutableData *target, uint8_t kind, uint64_t pts, NSData *bytes) {
+    uint8_t header[20];
+    videoPacketHeader(header, kind, pts, (uint32_t)bytes.length);
+    [target appendBytes:header length:sizeof(header)];
+    [target appendData:bytes];
+}
+
+- (void)stream:(BOOL)usb {
+    NSUInteger initialRequest = self.videoCaptureRequest;
+    NSUInteger gen = [self nextSource];
+    _usingUSB = usb;
+    (usb ? _usbMenuItem : _demoMenuItem).state = NSControlStateValueOn;
+    self.usbIngress = nil;
+    self.usbFps = 0.0;
+    self.usbMbps = 0.0;
+    self.usbCodecLabel = nil;
+    self.state = usb ? @"USB · ожидаю отправитель LiteView/1" : @"Демо · 720p60";
+    dispatch_async(_reader, ^{
+        LVActive active = ^BOOL { return self.generation == gen; };
+        NSString *metricsPath = usb ? self.usbMetricsPath : nil;
+        FILE *metrics = metricsPath.length ? fopen(metricsPath.fileSystemRepresentation, "a") : NULL;
+        NSString *capturePath = usb ? self.usbCapturePath : nil;
+        __block FILE *usbCapture = capturePath.length ? fopen(capturePath.fileSystemRepresentation, "ab") : NULL;
+        __block size_t capturedBytes = 0;
+        if (usbCapture) setvbuf(usbCapture, NULL, _IOFBF, 128 * 1024);
+        else if (capturePath.length) NSLog(@"LiteView USB capture: %s", strerror(errno));
+        if (metrics) {
+            setvbuf(metrics, NULL, _IOLBF, 0);
+            fprintf(metrics, "start\t%lu\t%.6f\n", (unsigned long)gen, CACurrentMediaTime());
+        } else if (metricsPath.length) {
+            NSLog(@"LiteView USB metrics: %s", strerror(errno));
+        }
+        LVDecoder *decoder = [[LVDecoder alloc] initPreferringSoftware:NO];
+        dispatch_queue_t videoQueue = dispatch_queue_create("LiteView.VideoDecode", DISPATCH_QUEUE_SERIAL);
+        LVSound *sound = [LVSound new];
+        __block uint64_t seq = 0, basePts = 0;
+        __block BOOL first = YES;
+        __block _Atomic BOOL failed = NO;
+        __block double start = 0;
+        __block BOOL wasRecovering = NO;
+        __block BOOL configuredOnce = NO;
+        __block BOOL menuShown = NO;
+        __block NSUInteger captureRequest = initialRequest;
+        __block NSMutableData *captureData = nil;
+        __block double captureStarted = 0;
+        __block uint8_t inputCodec = 0;
+        __block double lastUiReport = 0;
+        __block NSUInteger windowTotalBytes = 0;
+        NSMutableArray<NSArray<NSNumber *> *> *rxWindow = [NSMutableArray array];
+        LVPacket receive = ^(uint8_t kind, uint64_t pts, NSData *bytes) { @autoreleasepool {
+            if (!active() || atomic_load(&failed)) return;
+            if (!usb) {
+                if (first) { start = CACurrentMediaTime(); basePts = pts; first = NO; }
+                double due = start + ((double)pts - (double)basePts) / 1e6;
+                while (active() && due > CACurrentMediaTime()) [NSThread sleepForTimeInterval:MIN(0.01, due - CACurrentMediaTime())];
+                if (!active()) return;
+            }
+            double arrival = CACurrentMediaTime();
+            if (usb && (kind == 2 || kind == 5)) {
+                NSString *codec = kind == 2 ? @"H.264" : @"JPEG";
+                if (kind != inputCodec) {
+                    inputCodec = kind;
+                    lastUiReport = arrival;
+                    windowTotalBytes = 0;
+                    [rxWindow removeAllObjects];
+                    self.usbCodecLabel = codec;
+                    self.usbFps = 0.0;
+                    self.usbMbps = 0.0;
+                    self.usbIngress = [@"USB · " stringByAppendingString:codec];
+                }
+                [rxWindow addObject:@[@(arrival), @(bytes.length)]];
+                windowTotalBytes += bytes.length;
+                while (rxWindow.count > 2 && (arrival - rxWindow.firstObject[0].doubleValue) > 1.5) {
+                    windowTotalBytes -= rxWindow.firstObject[1].unsignedIntegerValue;
+                    [rxWindow removeObjectAtIndex:0];
+                }
+                if (rxWindow.count >= 2 && (arrival - lastUiReport) >= 0.25) {
+                    double span = arrival - rxWindow.firstObject[0].doubleValue;
+                    if (span > 0.1) {
+                        double rxFps = (double)(rxWindow.count - 1) / span;
+                        NSUInteger rateBytes = windowTotalBytes - rxWindow.firstObject[1].unsignedIntegerValue;
+                        double rxMbps = (double)rateBytes * 8e-6 / span;
+                        self.usbFps = rxFps;
+                        self.usbMbps = rxMbps;
+                        self.usbIngress = [NSString stringWithFormat:@"USB · %@ · приём %.1f к/с · %.1f Мбит/с",
+                                           codec, rxFps, rxMbps];
+                        lastUiReport = arrival;
+                    }
+                }
+            }
+            if (metrics && (kind == 1 || kind == 2 || kind == 5)) {
+                fprintf(metrics, "packet\t%lu\t%.6f\t%u\t%llu\t%zu\n",
+                        (unsigned long)gen, arrival, kind, (unsigned long long)pts, bytes.length);
+            }
+            if (usbCapture && (kind == 1 || kind == 2 || kind == 4)) {
+                uint8_t header[20];
+                videoPacketHeader(header, kind, pts, (uint32_t)bytes.length);
+                const size_t size = sizeof(header) + bytes.length;
+                if (capturedBytes + size > 1024 * 1024 * 1024 ||
+                    fwrite(header, sizeof(header), 1, usbCapture) != 1 ||
+                    fwrite(bytes.bytes, bytes.length, 1, usbCapture) != 1) {
+                    if (ferror(usbCapture)) NSLog(@"LiteView USB capture: %s", strerror(errno));
+                    fclose(usbCapture);
+                    usbCapture = NULL;
+                } else {
+                    capturedBytes += size;
+                }
+            }
+            if (usb && (kind == 1 || kind == 2)) {
+                if (kind == 1 && self.videoCaptureRequest != captureRequest) {
+                    captureRequest = self.videoCaptureRequest;
+                    captureData = [NSMutableData data];
+                    captureStarted = arrival;
+                }
+                if (captureData) {
+                    if (arrival - captureStarted < 5.0 && captureData.length + bytes.length < 20 * 1024 * 1024) {
+                        appendVideoPacket(captureData, kind, pts, bytes);
+                    } else {
+                        NSString *path = [NSTemporaryDirectory() stringByAppendingPathComponent:@"LiteView-USB-H264.lv"];
+                        if ([captureData writeToFile:path atomically:YES]) {
+                            self.state = @"Диагностика USB · входное видео записано";
+                            NSLog(@"LiteView capture: %@", path);
+                        } else {
+                            self.state = @"Не удалось записать диагностическое видео";
+                        }
+                        captureData = nil;
+                    }
+                }
+            }
+            if (kind == 3) {
+                [sound play:bytes];
+                if (sound.issue && active()) self.state = [@"Звук: " stringByAppendingString:sound.issue];
+            }
+            if (kind == 1 || kind == 2) {
+                uint64_t frameID = (kind == 2) ? seq++ : 0;
+                dispatch_async(videoQueue, ^{ @autoreleasepool {
+                    if (!active() || atomic_load(&failed)) return;
+                    menuShown = NO;
+                    if (kind == 1) {
+                        BOOL firstConfig = !configuredOnce;
+                        if (![decoder configure:bytes]) {
+                            atomic_store(&failed, YES);
+                        } else {
+                            configuredOnce = YES;
+                            if (usb && firstConfig) self.state = [@"USB · " stringByAppendingString:decoder.decoderName];
+                        }
+                    } else {
+                        if (![decoder decode:bytes pts:pts output:^(CVPixelBufferRef image) {
+                            if (metrics) {
+                                fprintf(metrics, "decoded\t%lu\t%.6f\t%llu\t%zu\t%zu\n",
+                                        (unsigned long)gen, CACurrentMediaTime(), (unsigned long long)pts,
+                                        CVPixelBufferGetWidth(image), CVPixelBufferGetHeight(image));
+                            }
+                            [self->_screen submit:image pts:pts sequence:frameID arrival:arrival generation:gen];
+                        }]) {
+                            atomic_store(&failed, YES);
+                        }
+                        BOOL recovering = decoder.isRecovering;
+                        if (recovering != wasRecovering) {
+                            self.state = recovering ? @"H.264 · разрыв потока, жду ключевой кадр"
+                                : (usb ? [@"USB · видео восстановлено · " stringByAppendingString:decoder.decoderName] : @"Демо · 720p60");
+                            wasRecovering = recovering;
+                        }
+                    }
+                    if (atomic_load(&failed) && active()) {
+                        self.usbIngress = nil;
+                        self.state = @"Ошибка H.264 · перезапусти источник";
+                    }
+                }});
+            }
+            if (kind == 5) {
+                uint64_t frameID = seq++;
+                dispatch_async(videoQueue, ^{ @autoreleasepool {
+                    if (!active() || atomic_load(&failed)) return;
+                    CVPixelBufferRef image = decodeJPEGToBGRA(bytes);
+                    if (image) {
+                        [self->_screen submit:image pts:pts sequence:frameID arrival:arrival generation:gen];
+                        CVPixelBufferRelease(image);
+                        if (!menuShown) {
+                            menuShown = YES;
+                            configuredOnce = NO;
+                            self.state = @"USB · Меню (720p)";
+                        }
+                    }
+                }});
+            }
+            if (kind == 4) {
+                NSString *msg = [[NSString alloc] initWithData:bytes encoding:NSUTF8StringEncoding];
+                if (msg.length && active()) {
+                    if (metrics) {
+                        fprintf(metrics, "trace\t%lu\t%.6f\t%s\n",
+                                (unsigned long)gen, arrival, msg.UTF8String);
+                    }
+                    NSLog(@"LV_PROBE: %s", msg.UTF8String);
+                    self.state = msg;
+                }
+            }
+        }};
+        if (usb) {
+            while (active() && !atomic_load(&failed)) {
+                NSString *err = LVReadUSB(^BOOL { return active() && !atomic_load(&failed); }, receive, ^(NSString *s, BOOL inputAvailable, BOOL homeAvailable) {
+                    if (metrics) fprintf(metrics, "connected\t%lu\t%.6f\n", (unsigned long)gen, CACurrentMediaTime());
+                    if (active()) self.state = s;
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        if (!active()) return;
+                        self.usbInputAvailable = inputAvailable;
+                        self.usbHomeAvailable = homeAvailable;
+                        self->_homeButton.enabled = homeAvailable;
+                        if (inputAvailable && self->_input.isGamepadForwarding) {
+                            [self->_input sampleForeground:[self inputForeground]];
+                        }
+                    });
+                }, ^LVInputReport { return [self->_input report]; });
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    if (!active()) return;
+                    self.usbInputAvailable = NO;
+                    self.usbHomeAvailable = NO;
+                    self->_homeButton.enabled = NO;
+                    [self pauseInput];
+                });
+                if (metrics && err) fprintf(metrics, "error\t%lu\t%.6f\t%s\n",
+                                            (unsigned long)gen, CACurrentMediaTime(), err.UTF8String);
+                if (err && active()) {
+                    self.usbIngress = nil;
+                    self.usbFps = 0.0;
+                    self.usbMbps = 0.0;
+                    self.usbCodecLabel = nil;
+                    self.state = [err stringByAppendingString:@" · повтор через 1 с"];
+                    dispatch_sync(videoQueue, ^{});
+                    [sound stop]; seq += 2;
+                    [NSThread sleepForTimeInterval:1];
+                    dispatch_async(dispatch_get_main_queue(), ^{ if (active()) [self usb:nil]; });
+                    break;
+                }
+            }
+        } else {
+            NSData *demo = [NSData dataWithContentsOfURL:[NSBundle.mainBundle URLForResource:@"demo" withExtension:@"lv"]];
+            if (!demo) self.state = @"Отсутствует тестовый ролик";
+            while (demo && active() && !atomic_load(&failed)) { @autoreleasepool {
+                LVParser *parser = [LVParser new];
+                first = YES; seq += 2;
+                if (![parser push:demo packet:receive] || !parser.atBoundary) { self.state = @"Повреждён тестовый поток"; break; }
+                double tail = start + 2.0 - CACurrentMediaTime();
+                if (active() && tail > 0 && tail < 0.1) [NSThread sleepForTimeInterval:tail];
+            }}
+        }
+        dispatch_sync(videoQueue, ^{});
+        if (usbCapture) fclose(usbCapture);
+        if (metrics) {
+            fprintf(metrics, "end\t%lu\t%.6f\n", (unsigned long)gen, CACurrentMediaTime());
+            fclose(metrics);
+        }
+        [sound stop];
+    });
+}
+
+@end
+
+static int check(NSString *path) {
+    NSData *file = [NSData dataWithContentsOfFile:path];
+    if (!file.length) return 2;
+    LVParser *parser = [LVParser new];
+    LVDecoder *decoder = [[LVDecoder alloc] initPreferringSoftware:YES];
+    __block int frames = 0, audio = 0, w = 0, h = 0;
+    __block BOOL ok = YES;
+    LVPacket packet = ^(uint8_t kind, uint64_t pts, NSData *b) {
+        if (kind == 1) ok &= [decoder configure:b];
+        if (kind == 3) audio += (int)b.length / 4;
+        if (kind == 2) ok &= [decoder decode:b pts:pts output:^(CVPixelBufferRef p) {
+            frames++; w = (int)CVPixelBufferGetWidth(p); h = (int)CVPixelBufferGetHeight(p);
+        }];
+    };
+    for (NSUInteger i = 0; i < file.length; i += 701) { @autoreleasepool {
+        if (![parser push:[file subdataWithRange:NSMakeRange(i, MIN(701, file.length - i))] packet:packet]) return 3;
+    }}
+    printf("H.264 frames=%d size=%dx%d stereo_samples=%d\n", frames, w, h, audio);
+    return ok && parser.atBoundary && frames > 0 ? 0 : 4;
+}
+
+int main(int argc, const char *argv[]) {
+    @autoreleasepool {
+        if (argc == 3 && !strcmp(argv[1], "--check")) return check([NSString stringWithUTF8String:argv[2]]);
+        NSApplication *app = [NSApplication sharedApplication];
+        LVApp *delegate = [LVApp new];
+        for (int i = 1; i + 1 < argc; i++) {
+            if (!strcmp(argv[i], "--autotest")) delegate.autotestPath = [NSString stringWithUTF8String:argv[i + 1]];
+            if (!strcmp(argv[i], "--usb-metrics")) delegate.usbMetricsPath = [NSString stringWithUTF8String:argv[i + 1]];
+            if (!strcmp(argv[i], "--usb-capture")) delegate.usbCapturePath = [NSString stringWithUTF8String:argv[i + 1]];
+        }
+        app.delegate = delegate;
+        [app run];
+        (void)delegate;
+    }
+    return 0;
+}

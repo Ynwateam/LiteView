@@ -1,0 +1,18 @@
+#import <Cocoa/Cocoa.h>
+#import "Bindings.h"
+#include "../shared/InputReport.h"
+
+@interface LVInput : NSObject
+@property(nonatomic, readonly, getter=isMouseCaptured) BOOL mouseCaptured;
+@property(nonatomic, getter=isGamepadForwarding) BOOL gamepadForwarding;
+
+// Events and pad sampling run on the main thread. The USB sender consumes motion in report.
+- (void)sampleForeground:(BOOL)foreground;
+- (LVInputReport)report;
+- (void)setBindings:(LVBindings *)bindings;
+- (void)pulseHome;
+- (void)setMouseSensitivity:(double)sensitivity;
+- (BOOL)captureMouse;
+- (void)releaseMouse;
+- (BOOL)handleEvent:(NSEvent *)event;
+@end

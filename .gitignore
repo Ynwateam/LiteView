@@ -1,0 +1,15 @@
+.DS_Store
+build/
+*/build/
+dist/
+*.o
+*.d
+*.elf
+*.nro
+*.nacp
+*.nsp
+*.ovl
+*.log
+*.tsv
+*.lv
+!resources/demo.lv
