@@ -65,7 +65,6 @@ static BOOL mouseStick(MouseMotion *motion, double now, double sensitivity, int1
     const double fullSpeed = 2400.0 / sens;
     const double norm = fmin(1.0, speedPx / fullSpeed);
 
-    // Gentle deadzone lift without runaway post-flick momentum.
     const double taper = fmin(1.0, speedPx / 120.0);
     const double deadzone = 0.09 * taper;
     const double stick = fmin(1.0, deadzone + (1.0 - deadzone) * pow(norm, 1.05));
@@ -86,14 +85,14 @@ static LVPadState readGamepad(GCExtendedGamepad *pad, LVBindings *bindings) {
 @implementation LVInput {
     GCController *_pads[LVInputSlots];
     LVBindings *_bindings;
-    BOOL _held[LVKeyCount];
+    BOOL _held[LVInputCodeCount];
     BOOL _mouseCaptured;
-    BOOL _leftMouse, _rightMouse, _middleMouse;
     os_unfair_lock _lock;
     LVInputReport _report;
     uint32_t _latchedButtons;
     MouseMotion _mouseMotion;
     double _mouseSensitivity;
+    BOOL _invertMouseY;
     BOOL _includeMouse;
     double _homeUntil;
 }
@@ -103,6 +102,7 @@ static LVPadState readGamepad(GCExtendedGamepad *pad, LVBindings *bindings) {
         _lock = OS_UNFAIR_LOCK_INIT;
         _report = lvInputNeutral();
         _mouseSensitivity = 1.0;
+        _invertMouseY = NO;
         _bindings = [LVBindings new];
     }
     return self;
@@ -131,6 +131,10 @@ static LVPadState readGamepad(GCExtendedGamepad *pad, LVBindings *bindings) {
 
 - (void)setBindings:(LVBindings *)bindings {
     _bindings = [bindings copy];
+    _mouseSensitivity = MAX(0.25, _bindings.mouseSensitivityPercent / 100.0);
+    os_unfair_lock_lock(&_lock);
+    _invertMouseY = _bindings.invertMouseY;
+    os_unfair_lock_unlock(&_lock);
     memset(_held, 0, sizeof(_held));
 }
 
@@ -144,6 +148,12 @@ static LVPadState readGamepad(GCExtendedGamepad *pad, LVBindings *bindings) {
 - (void)setMouseSensitivity:(double)sensitivity {
     os_unfair_lock_lock(&_lock);
     _mouseSensitivity = sensitivity;
+    os_unfair_lock_unlock(&_lock);
+}
+
+- (void)setInvertMouseY:(BOOL)invert {
+    os_unfair_lock_lock(&_lock);
+    _invertMouseY = invert;
     os_unfair_lock_unlock(&_lock);
 }
 
@@ -172,14 +182,11 @@ static LVPadState readGamepad(GCExtendedGamepad *pad, LVBindings *bindings) {
     if (foreground && _mouseCaptured) {
         report.active |= 1;
         LVPadState *pad = &report.pads[0];
-        pad->buttons |= [_bindings keyboardButtons:_held] |
-                        (_leftMouse ? LVButtonZR : 0) |
-                        (_rightMouse ? LVButtonZL : 0) |
-                        (_middleMouse ? LVButtonRStick : 0);
-        const int x = [_bindings keyHeldForControl:LVControlWalkRight keys:_held] -
-                      [_bindings keyHeldForControl:LVControlWalkLeft keys:_held];
-        const int y = [_bindings keyHeldForControl:LVControlWalkUp keys:_held] -
-                      [_bindings keyHeldForControl:LVControlWalkDown keys:_held];
+        pad->buttons |= [_bindings activeButtonsForHeld:_held];
+        const int x = ([_bindings inputHeldForControl:LVControlWalkRight held:_held] ? 1 : 0) -
+                      ([_bindings inputHeldForControl:LVControlWalkLeft held:_held] ? 1 : 0);
+        const int y = ([_bindings inputHeldForControl:LVControlWalkUp held:_held] ? 1 : 0) -
+                      ([_bindings inputHeldForControl:LVControlWalkDown held:_held] ? 1 : 0);
         if (x || y) scaleStick(x, y, 0, &pad->lx, &pad->ly);
     }
     os_unfair_lock_lock(&_lock);
@@ -209,12 +216,26 @@ static LVPadState readGamepad(GCExtendedGamepad *pad, LVBindings *bindings) {
     CGAssociateMouseAndMouseCursorPosition(true);
     [NSCursor unhide];
     memset(_held, 0, sizeof(_held));
-    _leftMouse = _rightMouse = _middleMouse = NO;
     os_unfair_lock_lock(&_lock);
     _includeMouse = NO;
     _latchedButtons = 0;
     _mouseMotion = (MouseMotion){0};
     os_unfair_lock_unlock(&_lock);
+}
+
+- (void)applyHeldInput:(NSInteger)code down:(BOOL)down {
+    if (code < 0 || code >= LVInputCodeCount) return;
+    const uint32_t before = [_bindings activeButtonsForHeld:_held];
+    _held[code] = down;
+    if (down) {
+        const uint32_t added = [_bindings activeButtonsForHeld:_held] & ~before;
+        if (added) {
+            os_unfair_lock_lock(&_lock);
+            _latchedButtons |= added;
+            os_unfair_lock_unlock(&_lock);
+        }
+    }
+    if (self.onActivity) self.onActivity();
 }
 
 - (BOOL)handleEvent:(NSEvent *)event {
@@ -223,69 +244,51 @@ static LVPadState readGamepad(GCExtendedGamepad *pad, LVBindings *bindings) {
         case NSEventTypeKeyDown:
         case NSEventTypeKeyUp: {
             const NSInteger code = LVBindingKeyCode(event.keyCode);
-            if (code >= 0) {
-                const uint32_t before = [_bindings keyboardButtons:_held];
-                const BOOL down = (event.type == NSEventTypeKeyDown);
-                _held[code] = down;
-                if (down) {
-                    const uint32_t added = [_bindings keyboardButtons:_held] & ~before;
-                    if (added) {
-                        os_unfair_lock_lock(&_lock);
-                        _latchedButtons |= added;
-                        os_unfair_lock_unlock(&_lock);
-                    }
-                }
-                if (self.onActivity) self.onActivity();
-            }
+            if (code >= 0) [self applyHeldInput:code down:(event.type == NSEventTypeKeyDown)];
             return YES;
         }
         case NSEventTypeFlagsChanged: {
             const NSInteger code = LVBindingKeyCode(event.keyCode);
             const NSEventModifierFlags flag = LVBindingModifier(code);
-            if (flag) {
-                const uint32_t before = [_bindings keyboardButtons:_held];
-                const BOOL down = (event.modifierFlags & flag) != 0;
-                _held[code] = down;
-                if (down) {
-                    const uint32_t added = [_bindings keyboardButtons:_held] & ~before;
-                    if (added) {
-                        os_unfair_lock_lock(&_lock);
-                        _latchedButtons |= added;
-                        os_unfair_lock_unlock(&_lock);
-                    }
-                }
-                if (self.onActivity) self.onActivity();
-            }
+            if (flag) [self applyHeldInput:code down:((event.modifierFlags & flag) != 0)];
             return NO;
         }
         case NSEventTypeLeftMouseDown:
-            _leftMouse = YES;
-            os_unfair_lock_lock(&_lock); _latchedButtons |= LVButtonZR; os_unfair_lock_unlock(&_lock);
-            if (self.onActivity) self.onActivity();
-            return YES;
-        case NSEventTypeLeftMouseUp: _leftMouse = NO; if (self.onActivity) self.onActivity(); return YES;
         case NSEventTypeRightMouseDown:
-            _rightMouse = YES;
-            os_unfair_lock_lock(&_lock); _latchedButtons |= LVButtonZL; os_unfair_lock_unlock(&_lock);
-            if (self.onActivity) self.onActivity();
+        case NSEventTypeOtherMouseDown: {
+            const NSInteger code = LVBindingMouseCode(event.buttonNumber);
+            if (code >= 0) [self applyHeldInput:code down:YES];
             return YES;
-        case NSEventTypeRightMouseUp: _rightMouse = NO; if (self.onActivity) self.onActivity(); return YES;
-        case NSEventTypeOtherMouseDown:
-            if (event.buttonNumber == 2) {
-                _middleMouse = YES;
-                os_unfair_lock_lock(&_lock); _latchedButtons |= LVButtonRStick; os_unfair_lock_unlock(&_lock);
-                if (self.onActivity) self.onActivity();
+        }
+        case NSEventTypeLeftMouseUp:
+        case NSEventTypeRightMouseUp:
+        case NSEventTypeOtherMouseUp: {
+            const NSInteger code = LVBindingMouseCode(event.buttonNumber);
+            if (code >= 0) [self applyHeldInput:code down:NO];
+            return YES;
+        }
+        case NSEventTypeScrollWheel: {
+            if (fabs(event.scrollingDeltaY) >= 0.5) {
+                const NSInteger wheelCode = (event.scrollingDeltaY > 0.0) ? LVInputWheelUp : LVInputWheelDown;
+                const uint32_t buttons = [_bindings buttonsForSingleInput:wheelCode];
+                if (buttons) {
+                    os_unfair_lock_lock(&_lock);
+                    _latchedButtons |= buttons;
+                    os_unfair_lock_unlock(&_lock);
+                    if (self.onActivity) self.onActivity();
+                }
             }
             return YES;
-        case NSEventTypeOtherMouseUp: if (event.buttonNumber == 2) { _middleMouse = NO; if (self.onActivity) self.onActivity(); } return YES;
+        }
         case NSEventTypeMouseMoved:
         case NSEventTypeLeftMouseDragged:
         case NSEventTypeRightMouseDragged:
         case NSEventTypeOtherMouseDragged: {
             const double dx = event.deltaX;
-            const double dy = -event.deltaY;
+            const double rawDy = event.deltaY;
             const double now = CACurrentMediaTime();
             os_unfair_lock_lock(&_lock);
+            const double dy = _invertMouseY ? rawDy : -rawDy;
             _mouseMotion.deltaX += dx;
             _mouseMotion.deltaY += dy;
             _mouseMotion.lastEventAt = now;

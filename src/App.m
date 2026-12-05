@@ -11,8 +11,6 @@
 #import "Stream.h"
 #import <stdatomic.h>
 
-static NSString *const LVMouseSensitivityKey = @"mouseSensitivityPercent";
-
 enum {
     LVSoundCapacityFrames = 32768,
     LVSoundCapacityMask = LVSoundCapacityFrames - 1,
@@ -205,10 +203,16 @@ enum {
     LVScreen *_screen;
     NSTextField *_status;
     NSSegmentedControl *_modes;
+    NSButton *_demoButton;
+    NSButton *_usbButton;
     NSButton *_homeButton;
+    NSButton *_controlsButton;
+    NSButton *_captureButton;
+    NSButton *_muteButton;
     NSButton *_oledButton;
     NSButton *_smaaButton;
     NSButton *_hudButton;
+    NSMenu *_mouseSensitivityMenu;
     NSMutableArray<NSMenuItem *> *_modeMenuItems;
     NSMenuItem *_usbMenuItem;
     NSMenuItem *_demoMenuItem;
@@ -465,6 +469,35 @@ enum {
     _smaaMenuItem.state = smaa ? NSControlStateValueOn : NSControlStateValueOff;
     _hudMenuItem.state = _statsHudVisible ? NSControlStateValueOn : NSControlStateValueOff;
     _muteMenuItem.state = self.soundMuted ? NSControlStateValueOn : NSControlStateValueOff;
+    _muteButton.state = self.soundMuted ? NSControlStateValueOn : NSControlStateValueOff;
+    NSString *muteSym = self.soundMuted ? @"speaker.slash.fill" : @"speaker.wave.2.fill";
+    _muteButton.image = [NSImage imageWithSystemSymbolName:muteSym accessibilityDescription:@"Звук"];
+    _muteButton.toolTip = self.soundMuted ? @"Включить звук (⌘M)" : @"Выключить звук (⌘M)";
+    _demoButton.state = (!_usingUSB && !_movie) ? NSControlStateValueOn : NSControlStateValueOff;
+    _usbButton.state = _usingUSB ? NSControlStateValueOn : NSControlStateValueOff;
+}
+
+- (void)syncMouseSensitivityMenu {
+    NSInteger active = _bindings ? _bindings.mouseSensitivityPercent : 100;
+    for (NSMenuItem *choice in _mouseSensitivityMenu.itemArray) {
+        choice.state = (choice.tag == active) ? NSControlStateValueOn : NSControlStateValueOff;
+    }
+}
+
+- (void)updateInputButtonsUI {
+    BOOL canInput = self.usbInputAvailable && !_bindingEditor;
+    _captureButton.enabled = canInput;
+    _homeButton.enabled = self.usbHomeAvailable && !_bindingEditor;
+    BOOL captured = _input.isMouseCaptured;
+    _captureButton.state = captured ? NSControlStateValueOn : NSControlStateValueOff;
+    _captureButton.title = captured ? @"Esc · Выйти" : @"Кл./Мышь";
+    if (@available(macOS 10.14, *)) {
+        _captureButton.bezelColor = captured ? [NSColor systemBlueColor] : nil;
+    }
+    _captureButton.toolTip = canInput
+        ? @"Передать клавиатуру и мышь на Switch (клик по экрану или ⌘⇧I)"
+        : @"Подключи Switch по USB для передачи ввода";
+    _keyboardMouseItem.title = captured ? @"Освободить клавиатуру и мышь (Esc)" : @"Захватить клавиатуру и мышь";
 }
 
 - (void)updateGamepadStatusUI {
@@ -593,18 +626,15 @@ enum {
     }];
 
     NSMenuItem *mouseSensitivityItem = [inputMenu addItemWithTitle:@"Чувствительность мыши" action:nil keyEquivalent:@""];
-    NSMenu *mouseSensitivity = [[NSMenu alloc] initWithTitle:mouseSensitivityItem.title];
-    mouseSensitivityItem.submenu = mouseSensitivity;
-    const NSInteger savedSensitivity = [NSUserDefaults.standardUserDefaults integerForKey:LVMouseSensitivityKey];
-    const NSInteger activeSensitivity = savedSensitivity >= 50 && savedSensitivity <= 400 ? savedSensitivity : 100;
-    [_input setMouseSensitivity:activeSensitivity / 100.0];
+    _mouseSensitivityMenu = [[NSMenu alloc] initWithTitle:mouseSensitivityItem.title];
+    mouseSensitivityItem.submenu = _mouseSensitivityMenu;
     for (NSNumber *percent in @[@50, @75, @100, @125, @150, @200, @250, @300, @400]) {
-        NSMenuItem *choice = [mouseSensitivity addItemWithTitle:[NSString stringWithFormat:@"%ld%%", (long)percent.integerValue]
-                                                         action:@selector(setMouseSensitivityFromMenu:) keyEquivalent:@""];
+        NSMenuItem *choice = [_mouseSensitivityMenu addItemWithTitle:[NSString stringWithFormat:@"%ld%%", (long)percent.integerValue]
+                                                              action:@selector(setMouseSensitivityFromMenu:) keyEquivalent:@""];
         choice.tag = percent.integerValue;
         choice.target = self;
-        choice.state = percent.integerValue == activeSensitivity ? NSControlStateValueOn : NSControlStateValueOff;
     }
+    [self syncMouseSensitivityMenu];
 
     NSMenuItem *viewItem = [NSMenuItem new]; [bar addItem:viewItem];
     NSMenu *view = [NSMenu new]; view.title = @"Просмотр"; viewItem.submenu = view;
@@ -637,11 +667,13 @@ enum {
     NSApp.mainMenu = bar;
 
     _reader = dispatch_queue_create("LiteView.receiver", DISPATCH_QUEUE_SERIAL);
-    _window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 1140, 680)
+    _window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 1200, 720)
                                           styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable
                                             backing:NSBackingStoreBuffered defer:NO];
     _window.title = @"LiteView";
-    _window.minSize = NSMakeSize(920, 500);
+    _window.minSize = NSMakeSize(980, 520);
+    _window.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+    _window.backgroundColor = [NSColor colorWithSRGBRed:0.06 green:0.06 blue:0.08 alpha:1.0];
     _window.collectionBehavior = NSWindowCollectionBehaviorFullScreenPrimary;
     _window.acceptsMouseMovedEvents = YES;
     _window.delegate = self;
@@ -651,12 +683,44 @@ enum {
     _screen.translatesAutoresizingMaskIntoConstraints = NO;
     [root addSubview:_screen];
 
-    NSButton *demo = [NSButton buttonWithTitle:@"Демо" target:self action:@selector(demo:)];
-    NSButton *usb = [NSButton buttonWithTitle:@"USB" target:self action:@selector(usb:)];
-    NSButton *file = [NSButton buttonWithTitle:@"Открыть видео…" target:self action:@selector(openMovie:)];
-    _homeButton = [NSButton buttonWithTitle:@"Домой" target:self action:@selector(pressHome:)];
+    _demoButton = [NSButton buttonWithTitle:@"Демо" target:self action:@selector(demo:)];
+    [_demoButton setButtonType:NSButtonTypePushOnPushOff];
+    _demoButton.bezelStyle = NSBezelStyleRounded;
+
+    _usbButton = [NSButton buttonWithTitle:@"USB" target:self action:@selector(usb:)];
+    [_usbButton setButtonType:NSButtonTypePushOnPushOff];
+    _usbButton.bezelStyle = NSBezelStyleRounded;
+
+    NSButton *file = [NSButton buttonWithTitle:@"Видео…" target:self action:@selector(openMovie:)];
+    file.toolTip = @"Открыть локальный видеофайл (⌘O)";
+
+    _homeButton = [NSButton buttonWithTitle:@"Домой"
+                                      image:[NSImage imageWithSystemSymbolName:@"house.fill" accessibilityDescription:@"Домой"]
+                                     target:self action:@selector(pressHome:)];
+    _homeButton.imagePosition = NSImageLeading;
+    _homeButton.bezelStyle = NSBezelStyleRounded;
     _homeButton.enabled = NO;
-    _homeButton.toolTip = @"Требуется USB-подключение к Switch с модулем LiteView";
+    _homeButton.toolTip = @"Кнопка Home на Switch (⌘⇧H)";
+
+    _controlsButton = [NSButton buttonWithTitle:@"Управление"
+                                          image:[NSImage imageWithSystemSymbolName:@"gamecontroller.fill" accessibilityDescription:@"Управление"]
+                                         target:self action:@selector(editBindings:)];
+    _controlsButton.imagePosition = NSImageLeading;
+    _controlsButton.bezelStyle = NSBezelStyleRounded;
+    _controlsButton.toolTip = @"Настроить клавиши, мышь и геймпад";
+
+    _captureButton = [NSButton buttonWithTitle:@"Кл./Мышь"
+                                         image:[NSImage imageWithSystemSymbolName:@"keyboard" accessibilityDescription:@"Захват клавомыши"]
+                                        target:self action:@selector(toggleKeyboardMouse:)];
+    _captureButton.imagePosition = NSImageLeading;
+    [_captureButton setButtonType:NSButtonTypePushOnPushOff];
+    _captureButton.bezelStyle = NSBezelStyleRounded;
+    _captureButton.enabled = NO;
+
+    _muteButton = [NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:@"speaker.wave.2.fill" accessibilityDescription:@"Звук"]
+                                     target:self action:@selector(toggleMute:)];
+    [_muteButton setButtonType:NSButtonTypePushOnPushOff];
+    _muteButton.bezelStyle = NSBezelStyleRounded;
 
     NSArray *segLabels = @[@"1 Оригинал", @"2 Ultra M4"];
     _modes = [NSSegmentedControl segmentedControlWithLabels:segLabels
@@ -677,9 +741,12 @@ enum {
     [_hudButton setButtonType:NSButtonTypePushOnPushOff];
     _hudButton.bezelStyle = NSBezelStyleRounded;
 
-    NSStackView *controls = [NSStackView stackViewWithViews:@[demo, usb, _homeButton, file, _modes, _oledButton, _smaaButton, _hudButton]];
+    NSStackView *controls = [NSStackView stackViewWithViews:@[
+        _demoButton, _usbButton, file, _homeButton, _controlsButton, _captureButton, _muteButton,
+        _modes, _oledButton, _smaaButton, _hudButton
+    ]];
     _controls = controls;
-    controls.spacing = 8;
+    controls.spacing = 6;
     controls.translatesAutoresizingMaskIntoConstraints = NO;
     [root addSubview:controls];
 
@@ -713,6 +780,7 @@ enum {
     [self setupStatsHUD];
     [self updateDisplayInfo];
     [self updateModeUI];
+    [self updateInputButtonsUI];
 
     [_window center];
     [_window makeKeyAndOrderFront:nil];
@@ -780,6 +848,17 @@ enum {
         LVApp *strong = weakSelf;
         if (!strong) return event;
         [strong noteMouseActivity];
+        if (!strong->_input.isMouseCaptured &&
+            event.type == NSEventTypeLeftMouseDown &&
+            event.window == strong->_window &&
+            strong.usbInputAvailable &&
+            [strong inputForeground]) {
+            NSPoint pt = [strong->_screen convertPoint:event.locationInWindow fromView:nil];
+            if (NSPointInRect(pt, strong->_screen.bounds)) {
+                [strong toggleKeyboardMouse:nil];
+                return nil;
+            }
+        }
         return [strong->_input handleEvent:event] ? nil : event;
     }];
 
@@ -951,6 +1030,7 @@ enum {
     if (_bindingEditor) return;
     [self pauseInput];
     _bindingEditor = [[LVBindingEditor alloc] initWithBindings:_bindings];
+    [self updateInputButtonsUI];
     __weak typeof(self) weakSelf = self;
     [_bindingEditor presentForWindow:_window completion:^(LVBindings *bindings) {
         LVApp *strong = weakSelf;
@@ -959,28 +1039,36 @@ enum {
             [bindings save];
             strong->_bindings = bindings;
             [strong->_input setBindings:bindings];
+            [strong syncMouseSensitivityMenu];
+            [strong showHUDTitle:@"Управление обновлено"
+                        subtitle:@"Новые клавиши, мышь и настройки сохранены"
+                          symbol:@"gamecontroller.fill"];
         }
         strong->_bindingEditor = nil;
+        [strong updateInputButtonsUI];
     }];
 }
 
 - (void)setMouseSensitivityFromMenu:(NSMenuItem *)item {
+    _bindings.mouseSensitivityPercent = item.tag;
+    [_bindings save];
     [_input setMouseSensitivity:item.tag / 100.0];
-    [NSUserDefaults.standardUserDefaults setInteger:item.tag forKey:LVMouseSensitivityKey];
-    for (NSMenuItem *choice in item.menu.itemArray)
-        choice.state = choice == item ? NSControlStateValueOn : NSControlStateValueOff;
+    [self syncMouseSensitivityMenu];
 }
 
 - (void)toggleKeyboardMouse:(id)sender {
     if (_input.isMouseCaptured) {
         [self releaseKeyboardMouse];
-    } else if (self.usbInputAvailable && [self inputForeground]) {
+    } else if (self.usbInputAvailable && [self inputForeground] && !_bindingEditor) {
         [self noteMouseActivity];
         if ([_input captureMouse]) {
             NSRect center = NSMakeRect(NSMidX(_screen.bounds), NSMidY(_screen.bounds), 0, 0);
             NSPoint point = [_window convertRectToScreen:[_screen convertRect:center toView:nil]].origin;
             CGWarpMouseCursorPosition(CGPointMake(point.x, NSMaxY(NSScreen.screens.firstObject.frame) - point.y));
-            _keyboardMouseItem.title = @"Освободить клавиатуру и мышь (Esc)";
+            [self updateInputButtonsUI];
+            [self showHUDTitle:@"Клавиатура и мышь подключены к Switch"
+                      subtitle:@"Нажми Esc, чтобы вернуть курсор Mac"
+                        symbol:@"keyboard.badge.ellipsis"];
         } else {
             NSBeep();
         }
@@ -989,7 +1077,7 @@ enum {
 
 - (void)releaseKeyboardMouse {
     [_input releaseMouse];
-    _keyboardMouseItem.title = @"Захватить клавиатуру и мышь";
+    [self updateInputButtonsUI];
 }
 
 - (void)pauseInput {
@@ -1057,7 +1145,8 @@ enum {
     _usingUSB = NO;
     self.usbInputAvailable = NO;
     self.usbHomeAvailable = NO;
-    _homeButton.enabled = NO;
+    [self updateInputButtonsUI];
+    [self updateModeUI];
     _usbMenuItem.state = NSControlStateValueOff;
     _demoMenuItem.state = NSControlStateValueOff;
     [_movie pause]; [_movieTimer invalidate]; _movieTimer = nil; _movie = nil; _movieOutput = nil;
@@ -1200,6 +1289,7 @@ static void appendVideoPacket(NSMutableData *target, uint8_t kind, uint64_t pts,
                                                                        reason:@"LiteView active USB stream"];
     }
     (usb ? _usbMenuItem : _demoMenuItem).state = NSControlStateValueOn;
+    [self updateModeUI];
     self.usbIngress = nil;
     self.usbFps = 0.0;
     self.usbMbps = 0.0;
@@ -1397,7 +1487,7 @@ static void appendVideoPacket(NSMutableData *target, uint8_t kind, uint64_t pts,
                         if (!active()) return;
                         self.usbInputAvailable = inputAvailable;
                         self.usbHomeAvailable = homeAvailable;
-                        self->_homeButton.enabled = homeAvailable;
+                        [self updateInputButtonsUI];
                         if (inputAvailable && self->_input.isGamepadForwarding) {
                             [self->_input sampleForeground:[self inputForeground]];
                         }
@@ -1407,8 +1497,8 @@ static void appendVideoPacket(NSMutableData *target, uint8_t kind, uint64_t pts,
                     if (!active()) return;
                     self.usbInputAvailable = NO;
                     self.usbHomeAvailable = NO;
-                    self->_homeButton.enabled = NO;
                     [self pauseInput];
+                    [self updateInputButtonsUI];
                 });
                 if (metrics && err) fprintf(metrics, "error\t%lu\t%.6f\t%s\n",
                                             (unsigned long)gen, CACurrentMediaTime(), err.UTF8String);

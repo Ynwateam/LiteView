@@ -11,8 +11,9 @@
 - (void)sampleForeground:(BOOL)foreground;
 - (LVInputReport)report;
 - (void)setBindings:(LVBindings *)bindings;
-- (void)pulseHome;
 - (void)setMouseSensitivity:(double)sensitivity;
+- (void)setInvertMouseY:(BOOL)invert;
+- (void)pulseHome;
 - (BOOL)captureMouse;
 - (void)releaseMouse;
 - (BOOL)handleEvent:(NSEvent *)event;
