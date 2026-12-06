@@ -49,11 +49,29 @@ Result lv_vic_convert_rgba_to_nv12(LvVicContext *ctx,
                                    const LvVicNv12Buffer *dst,
                                    uint32_t rgba_pixel_format);
 
+typedef struct {
+    uint32_t width;
+    uint32_t height;
+    uint32_t pitch;      /* Must be 256-byte aligned pitch-linear RGBA_8888 */
+    uint32_t iova;       /* Mapped to VIC channel */
+    uint32_t dst_x;
+    uint32_t dst_y;
+    uint32_t dst_w;
+    uint32_t dst_h;
+} LvVicOverlay;
+
 Result lv_vic_convert_rgba_to_nv12_bl(LvVicContext *ctx,
                                       const LvCaptureSurface *src, uint32_t src_iova,
                                       uint32_t dst_w, uint32_t dst_h, uint32_t dst_pitch,
                                       uint32_t dst_iova, uint32_t dst_uv_offset,
                                       uint32_t dst_blk_height, uint32_t rgba_pixel_format);
+
+Result lv_vic_convert_rgba_to_nv12_bl_ovl(LvVicContext *ctx,
+                                          const LvCaptureSurface *src, uint32_t src_iova,
+                                          uint32_t dst_w, uint32_t dst_h, uint32_t dst_pitch,
+                                          uint32_t dst_iova, uint32_t dst_uv_offset,
+                                          uint32_t dst_blk_height, uint32_t rgba_pixel_format,
+                                          const LvVicOverlay *overlay);
 
 Result lv_vic_submit_rgba_to_nv12_bl(LvVicContext *ctx,
                                      const LvCaptureSurface *src, uint32_t src_iova,
@@ -61,5 +79,13 @@ Result lv_vic_submit_rgba_to_nv12_bl(LvVicContext *ctx,
                                      uint32_t dst_iova, uint32_t dst_uv_offset,
                                      uint32_t dst_blk_height, uint32_t rgba_pixel_format,
                                      NvFence *completion);
+
+Result lv_vic_submit_rgba_to_nv12_bl_ovl(LvVicContext *ctx,
+                                         const LvCaptureSurface *src, uint32_t src_iova,
+                                         uint32_t dst_w, uint32_t dst_h, uint32_t dst_pitch,
+                                         uint32_t dst_iova, uint32_t dst_uv_offset,
+                                         uint32_t dst_blk_height, uint32_t rgba_pixel_format,
+                                         const LvVicOverlay *overlay,
+                                         NvFence *completion);
 
 Result lv_vic_probe_nv12(uint32_t width, uint32_t height, LvVicProbe *out);

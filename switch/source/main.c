@@ -116,12 +116,31 @@ static bool g_sd_mounted = false;
 static bool g_capssc_inited = false;
 
 static Mutex g_vi_lock;
+static Mutex g_ovl_lock;
 static CondVar g_vi_wake;
 static struct {
     LvViFrame latest;
     u64 tick;
     bool has_new;
-} g_vi;
+} g_vi, g_vi_ovl;
+
+alignas(0x1000) static u8 g_ovl_rgba[2048u * 720u];
+alignas(0x1000) static u8 g_ovl_strip[327680u];
+
+typedef struct {
+    LvGameDebug debug;
+    u64         process_id;
+    u64         last_seq;
+    NvMap       map;
+    u32         iova;
+    bool        mapped;
+    bool        visible;
+    u32         width;
+    u32         height;
+    u32         pitch;
+} LvOverlayState;
+
+static LvOverlayState g_ovl = {0};
 
 static void ring_init(void) {
     mutexInit(&g_ring_lock);
@@ -130,6 +149,7 @@ static void ring_init(void) {
     mutexInit(&g_state_lock);
     mutexInit(&g_diag_lock);
     mutexInit(&g_vi_lock);
+    mutexInit(&g_ovl_lock);
     condvarInit(&g_ring_cv);
     condvarInit(&g_game_cv);
     condvarInit(&g_vi_wake);
@@ -829,7 +849,23 @@ static void game_pipe_close_enc(LvGamePipe *p) {
     p->cfg_h = 0;
 }
 
+static void vi_overlay_close(LvGamePipe *p) {
+    mutexLock(&g_ovl_lock);
+    if (g_ovl.mapped && p && p->vic_open && g_ovl.map.has_init) {
+        nvioctl_command_buffer_map m = {
+            .handle = nvMapGetHandle(&g_ovl.map),
+            .iova = g_ovl.iova,
+        };
+        nvioctlChannel_UnmapCommandBuffer(p->vic.channel, &m, 1, false);
+    }
+    if (g_ovl.map.has_init) nvMapClose(&g_ovl.map);
+    lv_game_debug_close(&g_ovl.debug);
+    memset(&g_ovl, 0, sizeof(g_ovl));
+    mutexUnlock(&g_ovl_lock);
+}
+
 static void game_pipe_close(LvGamePipe *p) {
+    vi_overlay_close(p);
     game_pipe_clear_cache(p);
     game_pipe_close_enc(p);
     p->vi_direct_state = 0;
@@ -1141,18 +1177,31 @@ static void pipe_init_record(const LvNvencInitReport *report, Result rc) {
 
 static Result vi_frame_offer(const LvViFrame *frame) {
     mutexLock(&g_vi_lock);
-    g_vi.latest = *frame;
-    g_vi.tick = armGetSystemTick();
-    g_vi.has_new = true;
+    u64 now = armGetSystemTick();
+    if (frame->frame.reserved & LV_FRAME_FLAG_OVERLAY) {
+        g_vi_ovl.latest = *frame;
+        g_vi_ovl.tick = now;
+        g_vi_ovl.has_new = true;
+    } else {
+        /* Prioritize game frames over applet frames if both arrive within 250 ms. */
+        bool cur_is_game = g_vi.tick && !(g_vi.latest.frame.reserved & LV_FRAME_FLAG_APPLET) &&
+                           armTicksToNs(now - g_vi.tick) < 250000000ULL;
+        bool new_is_applet = (frame->frame.reserved & LV_FRAME_FLAG_APPLET) != 0;
+        if (!new_is_applet || !cur_is_game) {
+            g_vi.latest = *frame;
+            g_vi.tick = now;
+            g_vi.has_new = true;
+        }
+    }
     condvarWakeOne(&g_vi_wake);
     mutexUnlock(&g_vi_lock);
     return 0;
 }
 
-static bool vi_frame_receive(LvViFrame *frame) {
+static bool vi_frame_receive(LvViFrame *frame, bool *ovl_ready) {
     mutexLock(&g_vi_lock);
     Result rc = 0;
-    while (!g_vi.has_new && R_SUCCEEDED(rc)) {
+    while (!g_vi.has_new && !g_vi_ovl.has_new && R_SUCCEEDED(rc)) {
         rc = condvarWaitTimeout(&g_vi_wake, &g_vi_lock, 18000000ULL);
     }
     bool received = g_vi.has_new;
@@ -1160,6 +1209,7 @@ static bool vi_frame_receive(LvViFrame *frame) {
         *frame = g_vi.latest;
         g_vi.has_new = false;
     }
+    if (ovl_ready) *ovl_ready = g_vi_ovl.has_new;
     mutexUnlock(&g_vi_lock);
     return received;
 }
@@ -1170,10 +1220,21 @@ static void vi_frame_release(Result rc) {
 
 static bool vi_frame_valid(const LvViFrame *request) {
     const LvCapFrame *f = &request->frame;
-    return f->magic == LV_CAP_MAGIC && f->nvmap_id && f->frame_seq &&
-           f->width >= 128u && f->width <= 1920u && f->height >= 128u && f->height <= 1080u &&
-           f->pitch >= f->width * 4u && f->pitch <= 16384u && !(f->pitch & 63u) && !(f->offset & 255u) &&
-           f->block_height_log2 <= 5 && request->fence_count > 0 && request->fence_count <= LV_VI_MAX_FENCES &&
+    if (f->magic != LV_CAP_MAGIC || !f->nvmap_id || !f->frame_seq ||
+        (f->pitch & 63u) || (f->offset & 255u) || f->block_height_log2 > 5 ||
+        request->fence_count > LV_VI_MAX_FENCES) {
+        return false;
+    }
+    if (f->reserved & LV_FRAME_FLAG_OVERLAY) {
+        if (f->reserved & LV_FRAME_FLAG_OVERLAY_CLEAR) return true;
+        u32 bpp = (f->pixel_format == PIXEL_FORMAT_RGBA_4444) ? 2u : 4u;
+        return f->width >= 64u && f->width <= 1280u && f->height >= 16u && f->height <= 720u &&
+               f->pitch >= f->width * bpp && f->pitch <= 16384u &&
+               (f->pixel_format == PIXEL_FORMAT_RGBA_4444 || f->pixel_format == PIXEL_FORMAT_RGBA_8888 ||
+                f->pixel_format == PIXEL_FORMAT_RGBX_8888 || f->pixel_format == PIXEL_FORMAT_BGRA_8888);
+    }
+    return f->width >= 128u && f->width <= 1920u && f->height >= 128u && f->height <= 1080u &&
+           f->pitch >= f->width * 4u && f->pitch <= 16384u &&
            (f->pixel_format == PIXEL_FORMAT_RGBA_8888 || f->pixel_format == PIXEL_FORMAT_RGBX_8888 ||
             f->pixel_format == PIXEL_FORMAT_BGRA_8888);
 }
@@ -1273,6 +1334,195 @@ static Result vi_take_pixels(LvGamePipe *pipe, const LvViFrame *request, const L
     return rc;
 }
 
+static bool vi_overlay_build_vic(const LvGamePipe *pipe, LvVicOverlay *out) {
+    mutexLock(&g_ovl_lock);
+    if (!g_ovl.visible || !g_ovl.mapped || !g_ovl.iova || !pipe->cfg_w || !pipe->cfg_h) {
+        mutexUnlock(&g_ovl_lock);
+        return false;
+    }
+    u32 dst_w = (g_ovl.width <= 1280u) ? ((g_ovl.width * pipe->cfg_w + 640u) / 1280u) : pipe->cfg_w;
+    u32 dst_h = (g_ovl.height <= 720u) ? ((g_ovl.height * pipe->cfg_h + 360u) / 720u) : pipe->cfg_h;
+    if (!dst_w) dst_w = 1u;
+    if (!dst_h) dst_h = 1u;
+    if (dst_w > pipe->cfg_w) dst_w = pipe->cfg_w;
+    if (dst_h > pipe->cfg_h) dst_h = pipe->cfg_h;
+    *out = (LvVicOverlay){
+        .width  = g_ovl.width,
+        .height = g_ovl.height,
+        .pitch  = g_ovl.pitch,
+        .iova   = g_ovl.iova,
+        .dst_x  = 0,
+        .dst_y  = 0,
+        .dst_w  = dst_w,
+        .dst_h  = dst_h,
+    };
+    mutexUnlock(&g_ovl_lock);
+    return true;
+}
+
+static bool vi_overlay_refresh(LvGamePipe *pipe) {
+    if (!pipe || !pipe->vic_open) return false;
+
+    LvViFrame ovl = {0};
+    bool has_new = false;
+    mutexLock(&g_vi_lock);
+    if (g_vi_ovl.has_new) {
+        ovl = g_vi_ovl.latest;
+        g_vi_ovl.has_new = false;
+        has_new = true;
+    }
+    mutexUnlock(&g_vi_lock);
+    if (!has_new) return false;
+
+    const LvCapFrame *f = &ovl.frame;
+    if (f->reserved & LV_FRAME_FLAG_OVERLAY_CLEAR) {
+        mutexLock(&g_ovl_lock);
+        const bool was_vis = g_ovl.visible;
+        g_ovl.visible = false;
+        g_ovl.last_seq = f->frame_seq;
+        mutexUnlock(&g_ovl_lock);
+        if (was_vis && g_sd_mounted) {
+            mutexLock(&g_diag_lock);
+            FILE *df = fopen(LV_DIAG_PATH, "a");
+            if (df) {
+                fprintf(df, "[%llums] OVL_CLEAR\n",
+                        (unsigned long long)(armTicksToNs(armGetSystemTick()) / 1000000ULL));
+                fclose(df);
+            }
+            mutexUnlock(&g_diag_lock);
+        }
+        return true;
+    }
+    LvCaptureSurface surf = vi_surface(f);
+    if (!vi_allocation_valid(&ovl, &surf)) return false;
+
+    u32 dst_pitch = (f->width * 4u + 255u) & ~255u;
+    const u32 block_gobs = 1u << f->block_height_log2;
+    const u32 block_rows = 8u << f->block_height_log2;
+    const u32 gobs_x = f->pitch >> 6;
+    const u32 strip_bytes = f->pitch * block_rows;
+    if (strip_bytes > sizeof(g_ovl_strip) || (u64)dst_pitch * f->height > sizeof(g_ovl_rgba)) {
+        return false;
+    }
+
+    for (u32 i = 0; i < ovl.fence_count; ++i) {
+        NvFence fence = {.id = ovl.fences[i].id, .value = ovl.fences[i].value};
+        if (R_FAILED(nvFenceWait(&fence, 50000))) return false;
+    }
+
+    mutexLock(&g_ovl_lock);
+    if (g_ovl.process_id != ovl.process_id) {
+        lv_game_debug_close(&g_ovl.debug);
+        g_ovl.process_id = ovl.process_id;
+        g_ovl.last_seq = 0;
+        g_ovl.visible = false;
+    }
+    if (!g_ovl.debug.started) {
+        if (R_FAILED(lv_game_debug_open(&g_ovl.debug, ovl.process_id, ovl.program_id))) {
+            mutexUnlock(&g_ovl_lock);
+            return false;
+        }
+    }
+
+    const u64 base_addr = ovl.allocation_address + f->offset;
+    bool any_visible = false;
+    bool read_ok = true;
+    for (u32 y0 = 0; y0 < f->height; y0 += block_rows) {
+        const u32 strip_idx = y0 / block_rows;
+        const u64 src_addr = base_addr + (u64)strip_idx * strip_bytes;
+        if (R_FAILED(lv_game_debug_read(&g_ovl.debug, src_addr, strip_bytes, g_ovl_strip))) {
+            read_ok = false;
+            break;
+        }
+        u32 rows_this = f->height - y0;
+        if (rows_this > block_rows) rows_this = block_rows;
+        for (u32 yr = 0; yr < rows_this; ++yr) {
+            const u32 gob_y = yr >> 3;
+            const u32 yg = yr & 7u;
+            u32 *dst_row = (u32 *)(g_ovl_rgba + (size_t)(y0 + yr) * dst_pitch);
+            if (f->pixel_format == PIXEL_FORMAT_RGBA_4444) {
+                for (u32 x = 0; x < f->width; ++x) {
+                    const u32 xb = x * 2u;
+                    const u32 gob_idx = (xb >> 6) * block_gobs + gob_y;
+                    const u32 gob_off = ((xb & 32u) << 3) | ((yg & 6u) << 5) |
+                                        ((xb & 16u) << 1) | ((yg & 1u) << 4) | (xb & 15u);
+                    const u16 px = *(const u16 *)(g_ovl_strip + gob_idx * 512u + gob_off);
+                    const u32 a = (px >> 12) & 0xFu;
+                    if (a) any_visible = true;
+                    const u32 r = (px & 0xFu) * 17u;
+                    const u32 g = ((px >> 4) & 0xFu) * 17u;
+                    const u32 b = ((px >> 8) & 0xFu) * 17u;
+                    dst_row[x] = r | (g << 8) | (b << 16) | ((a * 17u) << 24);
+                }
+            } else {
+                for (u32 x = 0; x < f->width; ++x) {
+                    const u32 xb = x * 4u;
+                    const u32 gob_idx = (xb >> 6) * block_gobs + gob_y;
+                    const u32 gob_off = ((xb & 32u) << 3) | ((yg & 6u) << 5) |
+                                        ((xb & 16u) << 1) | ((yg & 1u) << 4) | (xb & 15u);
+                    u32 px = *(const u32 *)(g_ovl_strip + gob_idx * 512u + gob_off);
+                    if (f->pixel_format == PIXEL_FORMAT_BGRA_8888) {
+                        px = (px & 0xFF00FF00u) | ((px & 0xFFu) << 16) | ((px >> 16) & 0xFFu);
+                    } else if (f->pixel_format == PIXEL_FORMAT_RGBX_8888) {
+                        px |= 0xFF000000u;
+                    }
+                    if (px >> 24) any_visible = true;
+                    dst_row[x] = px;
+                }
+            }
+        }
+    }
+    (void)gobs_x;
+
+    if (!read_ok) {
+        mutexUnlock(&g_ovl_lock);
+        return false;
+    }
+
+    if (any_visible) {
+        armDCacheClean(g_ovl_rgba, (size_t)dst_pitch * f->height);
+        if (!g_ovl.mapped) {
+            Result mrc = nvMapCreate(&g_ovl.map, g_ovl_rgba, sizeof(g_ovl_rgba), 0x10000u, NvKind_Pitch, true);
+            if (R_SUCCEEDED(mrc)) {
+                nvioctl_command_buffer_map m = {.handle = nvMapGetHandle(&g_ovl.map)};
+                mrc = nvioctlChannel_MapCommandBuffer(pipe->vic.channel, &m, 1, false);
+                if (R_SUCCEEDED(mrc)) {
+                    g_ovl.iova = m.iova;
+                    g_ovl.mapped = true;
+                } else {
+                    nvMapClose(&g_ovl.map);
+                    g_ovl.map = (NvMap){0};
+                }
+            }
+        }
+        g_ovl.visible = g_ovl.mapped;
+        g_ovl.width = f->width;
+        g_ovl.height = f->height;
+        g_ovl.pitch = dst_pitch;
+        static u64 logged_ovl_pid = 0;
+        if (g_ovl.visible && logged_ovl_pid != g_ovl.process_id) {
+            logged_ovl_pid = g_ovl.process_id;
+            mount_sd_once();
+            if (g_sd_mounted) {
+                mutexLock(&g_diag_lock);
+                FILE *df = fopen(LV_DIAG_PATH, "a");
+                if (df) {
+                    fprintf(df, "[%llums] OVL w=%u h=%u pitch=%u fmt=%u iova=%08X\n",
+                            (unsigned long long)(armTicksToNs(armGetSystemTick()) / 1000000ULL),
+                            g_ovl.width, g_ovl.height, g_ovl.pitch, f->pixel_format, g_ovl.iova);
+                    fclose(df);
+                }
+                mutexUnlock(&g_diag_lock);
+            }
+        }
+    } else {
+        g_ovl.visible = false;
+    }
+    g_ovl.last_seq = f->frame_seq;
+    mutexUnlock(&g_ovl_lock);
+    return true;
+}
+
 static Result vi_convert_pixels(LvGamePipe *pipe, const LvCaptureSurface *surface, u32 format,
                                 int slot, PipeDiagStage *stage) {
     *stage = PipeDiagStaging;
@@ -1292,10 +1542,12 @@ static Result vi_convert_pixels(LvGamePipe *pipe, const LvCaptureSurface *surfac
             rc = MAKERESULT(Module_LibnxNvidia, LibnxNvidiaError_InvalidAddress);
         } else {
             *stage = PipeDiagVic;
+            LvVicOverlay ovl_cfg = {0};
+            const bool has_ovl = vi_overlay_build_vic(pipe, &ovl_cfg);
             NvFence done = {0};
-            rc = lv_vic_submit_rgba_to_nv12_bl(&pipe->vic, surface, pipe->capture_iova[slot], pipe->cfg_w, pipe->cfg_h,
-                                              pipe->enc_pitch, pipe->enc_in_iova, pipe->enc_uv_off,
-                                              4u, format, &done);
+            rc = lv_vic_submit_rgba_to_nv12_bl_ovl(&pipe->vic, surface, pipe->capture_iova[slot], pipe->cfg_w, pipe->cfg_h,
+                                                  pipe->enc_pitch, pipe->enc_in_iova, pipe->enc_uv_off,
+                                                  4u, format, has_ovl ? &ovl_cfg : NULL, &done);
             if (R_SUCCEEDED(rc)) {
                 const u64 vic_wait_start = armGetSystemTick();
                 while (R_FAILED(nvFenceWait(&done, 50000))) {
@@ -1694,7 +1946,10 @@ static void vi_encode_thread_fn(void *arg) {
             if (R_SUCCEEDED(grc) && avcc_len > 0) {
                 pipe_diag(PipeDiagQueue, queued ? 0 : MAKERESULT(Module_Libnx, LibnxError_OutOfMemory),
                           0, avcc_len, (u32)frame.frame_seq);
-                if (queued) record_sent_stats(LV_CAP_SRC_GAME, enc_us);
+                if (queued) {
+                    record_sent_stats((frame.reserved & LV_FRAME_FLAG_APPLET) ? LV_CAP_SRC_MENU : LV_CAP_SRC_GAME,
+                                      enc_us);
+                }
             } else if (R_FAILED(grc) && armTicksToNs(armGetSystemTick() - last_err_trace) > 2000000000ULL) {
                 char msg[96];
                 snprintf(msg, sizeof(msg), "NVENC err=%08X", grc);
@@ -1735,6 +1990,10 @@ static void video_thread_fn(void *arg) {
     u64 next_salty_tick = 0;
     u64 vi_process = 0;
     u64 vi_last_copy = 0;
+    bool has_last_slot = false;
+    int last_slot = 0;
+    LvCaptureSurface last_surface = {0};
+    LvCapFrame last_frame = {0};
     u32 cap_fail_streak = 0;
     bool logged_usb = false;
     bool logged_dbg = false;
@@ -1756,6 +2015,7 @@ static void video_thread_fn(void *arg) {
             next_init_tick = 0;
             vi_process = 0;
             vi_last_copy = 0;
+            has_last_slot = false;
             svcSleepThread(20000000ULL);
             continue;
         }
@@ -1786,12 +2046,14 @@ static void video_thread_fn(void *arg) {
         mutexUnlock(&g_vi_lock);
         u64 now_t = armGetSystemTick();
         Result grc = 0;
-        if (vi_tick && armTicksToNs(now_t - vi_tick) < 500000000ULL) {
+        const u64 vi_timeout_ns = (vi.frame.reserved & LV_FRAME_FLAG_APPLET) ? 3000000000ULL : 500000000ULL;
+        if (vi_tick && armTicksToNs(now_t - vi_tick) < vi_timeout_ns) {
             if (vi_process != vi.process_id) {
                 vi_encode_drain();
                 game_pipe_close(&g_vi_gpipe);
                 next_init_tick = 0;
                 vi_last_copy = 0;
+                has_last_slot = false;
                 vi_process = vi.process_id;
                 g_need_headers = true;
                 memset(g_pipe_last_tick, 0, sizeof(g_pipe_last_tick));
@@ -1858,12 +2120,15 @@ static void video_thread_fn(void *arg) {
             if (!init_ok) {
                 vi_encode_drain();
                 game_pipe_close(&g_vi_gpipe);
+                has_last_slot = false;
                 next_init_tick = now_t + armNsToTicks(2000000000ULL);
                 goto capture_jpeg;
             }
 
+            const bool ovl_updated = vi_overlay_refresh(&g_vi_gpipe);
+            bool ovl_pending = false;
             if (direct_mode) {
-                if (vi_frame_receive(&vi)) {
+                if (vi_frame_receive(&vi, &ovl_pending)) {
                     frame = vi.frame;
                     u32 offer_w, offer_h;
                     vi_output_size(&cfg, &frame, &offer_w, &offer_h);
@@ -1893,11 +2158,13 @@ static void video_thread_fn(void *arg) {
                         game_pipe_clear_cache(&g_vi_gpipe);
                         continue;
                     }
+                    LvVicOverlay ovl_cfg = {0};
+                    const bool has_ovl = vi_overlay_build_vic(&g_vi_gpipe, &ovl_cfg);
                     u64 vic_start = armGetSystemTick();
-                    grc = lv_vic_convert_rgba_to_nv12_bl(&g_vi_gpipe.vic, &surface, src_iova,
-                                                         g_vi_gpipe.cfg_w, g_vi_gpipe.cfg_h, g_vi_gpipe.enc_pitch,
-                                                         g_vi_gpipe.enc_in_iova, g_vi_gpipe.enc_uv_off, 4u,
-                                                         frame.pixel_format);
+                    grc = lv_vic_convert_rgba_to_nv12_bl_ovl(&g_vi_gpipe.vic, &surface, src_iova,
+                                                             g_vi_gpipe.cfg_w, g_vi_gpipe.cfg_h, g_vi_gpipe.enc_pitch,
+                                                             g_vi_gpipe.enc_in_iova, g_vi_gpipe.enc_uv_off, 4u,
+                                                             frame.pixel_format, has_ovl ? &ovl_cfg : NULL);
                     pipe_diag(PipeDiagVic, grc, armTicksToNs(armGetSystemTick() - vic_start) / 1000ULL,
                               frame.width, frame.height);
                     if (R_FAILED(grc)) {
@@ -1911,12 +2178,13 @@ static void video_thread_fn(void *arg) {
                     }
                     goto encode_h264;
                 }
+                if (ovl_pending) continue;
                 if (vi_last_copy && armTicksToNs(armGetSystemTick() - vi_last_copy) < 1000000000ULL) continue;
                 goto capture_jpeg;
             }
 
             int slot = enc_started ? vi_encode_acquire_slot() : 0;
-            if (slot >= 0 && vi_frame_receive(&vi)) {
+            if (slot >= 0 && vi_frame_receive(&vi, &ovl_pending)) {
                 frame = vi.frame;
                 u32 offer_w, offer_h;
                 vi_output_size(&cfg, &frame, &offer_w, &offer_h);
@@ -1935,6 +2203,10 @@ static void video_thread_fn(void *arg) {
                 if (ready && stage != PipeDiagFence) pipe_diag(stage, grc, elapsed_us, frame.nvmap_id, surface.span);
                 if (R_SUCCEEDED(grc)) {
                     vi_last_copy = armGetSystemTick();
+                    last_slot = slot;
+                    last_surface = surface;
+                    last_frame = frame;
+                    has_last_slot = true;
                     if (enc_started) {
                         vi_encode_submit(slot, &surface, &frame);
                         continue;
@@ -1951,11 +2223,22 @@ static void video_thread_fn(void *arg) {
                         }
                     }
                 }
+            } else if ((ovl_updated || ovl_pending) && has_last_slot) {
+                /* Re-composite the cached primary frame when an overlay updates on a static HOME Menu. */
+                if (ovl_pending) vi_overlay_refresh(&g_vi_gpipe);
+                vi_encode_drain();
+                vi_last_copy = armGetSystemTick();
+                last_frame.pts_us = armTicksToNs(vi_last_copy) / 1000ULL;
+                if (enc_started) {
+                    vi_encode_submit(last_slot, &last_surface, &last_frame);
+                    continue;
+                }
             }
-            if (vi_last_copy && armTicksToNs(armGetSystemTick() - vi_last_copy) < 1000000000ULL) continue;
+            if (vi_last_copy && armTicksToNs(armGetSystemTick() - vi_last_copy) < vi_timeout_ns) continue;
             goto capture_jpeg;
         }
         vi_process = 0;
+        has_last_slot = false;
 
         bool game_active = (frame.magic == LV_CAP_MAGIC && game_tick != 0 &&
                             armTicksToNs(now_t - game_tick) < 500000000ULL);
@@ -2062,7 +2345,10 @@ encode_h264:
             if (avcc_len > 0) {
                 pipe_diag(PipeDiagQueue, queued ? 0 : MAKERESULT(Module_Libnx, LibnxError_OutOfMemory),
                           0, avcc_len, (u32)frame.frame_seq);
-                if (queued) record_sent_stats(LV_CAP_SRC_GAME, enc_us);
+                if (queued) {
+                    record_sent_stats((frame.reserved & LV_FRAME_FLAG_APPLET) ? LV_CAP_SRC_MENU : LV_CAP_SRC_GAME,
+                                      enc_us);
+                }
             }
             continue;
         }
@@ -2169,11 +2455,25 @@ static void audio_thread_fn(void *arg) {
         }
 
         if (!opened) {
+            static bool logged_audrec_err = false;
+            static Result last_audrec_err = 0;
+            if (!logged_audrec_err || open_rc != last_audrec_err) {
+                ipc_record("audrec_open", open_rc);
+                logged_audrec_err = true;
+                last_audrec_err = open_rc;
+            }
             char msg[64];
             int n = snprintf(msg, sizeof(msg), "AUDREC open err=%08X", open_rc);
             if (n > 0) send_trace(msg);
             svcSleepThread(500000000ULL);
             continue;
+        }
+        {
+            static bool logged_audrec_ok = false;
+            if (!logged_audrec_ok) {
+                ipc_record("audrec_open", 0);
+                logged_audrec_ok = true;
+            }
         }
 
         u64 chunks_sent = 0;

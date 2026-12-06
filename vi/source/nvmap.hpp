@@ -55,8 +55,8 @@ class NvMapRegistry {
         if (code == Create) {
             if (entry) *entry = {};
             const uint32_t bytes = Read<uint32_t>(in);
-            if (bytes < 0x10000u) return;
-            auto &slot = allocations[next_allocation++ % allocations.size()];
+            if (bytes < 0x40000u) return;
+            auto &slot = allocations[AllocSlot()];
             slot = {pid, fd, handle, 0, {0, bytes}};
         } else if (entry && code == Alloc) {
             entry->allocation.address = Read<uint64_t>(in + 24);
@@ -85,10 +85,29 @@ class NvMapRegistry {
         uint32_t id;
         NvAllocation allocation;
     };
-    std::array<File, 16> files{};
-    std::array<Entry, 512> allocations{};
+    std::array<File, 32> files{};
+    std::array<Entry, 2048> allocations{};
     size_t next_file = 0;
     size_t next_allocation = 0;
+
+    size_t AllocSlot() {
+        const size_t n = allocations.size();
+        for (size_t i = 0; i < n; ++i) {
+            const size_t idx = (next_allocation + i) % n;
+            if (!allocations[idx].handle) {
+                next_allocation = idx + 1;
+                return idx;
+            }
+        }
+        for (size_t i = 0; i < n; ++i) {
+            const size_t idx = (next_allocation + i) % n;
+            if (!allocations[idx].id) {
+                next_allocation = idx + 1;
+                return idx;
+            }
+        }
+        return next_allocation++ % n;
+    }
 
     template <class T>
     static T Read(const uint8_t *input) {

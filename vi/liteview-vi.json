@@ -19,7 +19,12 @@
   },
   "service_access": [
     "vi:u",
+    "vi:s",
+    "vi:m",
+    "dispdrv",
     "nvdrv",
+    "nvdrv:a",
+    "nvdrv:s",
     "fsp-srv",
     "set:sys",
     "set",
@@ -27,7 +32,12 @@
   ],
   "service_host": [
     "vi:u",
-    "nvdrv"
+    "vi:s",
+    "vi:m",
+    "dispdrv",
+    "nvdrv",
+    "nvdrv:a",
+    "nvdrv:s"
   ],
   "kernel_capabilities": [
     {

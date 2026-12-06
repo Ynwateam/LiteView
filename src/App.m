@@ -250,6 +250,7 @@ enum {
     LVBindings *_bindings;
     LVBindingEditor *_bindingEditor;
     NSTimer *_inputTimer;
+    NSTimer *_uiTimer;
     BOOL _hasConnectedGamepad;
     NSStackView *_controls;
     NSArray<NSLayoutConstraint *> *_regular, *_full;
@@ -671,6 +672,7 @@ enum {
                                           styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable
                                             backing:NSBackingStoreBuffered defer:NO];
     _window.title = @"LiteView";
+    _window.releasedWhenClosed = NO;
     _window.minSize = NSMakeSize(980, 520);
     _window.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
     _window.backgroundColor = [NSColor colorWithSRGBRed:0.06 green:0.06 blue:0.08 alpha:1.0];
@@ -871,23 +873,27 @@ enum {
     }];
     [NSRunLoop.mainRunLoop addTimer:_inputTimer forMode:NSRunLoopCommonModes];
 
-    [NSTimer scheduledTimerWithTimeInterval:0.25 repeats:YES block:^(NSTimer *timer) {
-        NSString *status = self->_usingUSB && self.usbIngress.length ? self.usbIngress : self.state;
-        self->_status.stringValue = [NSString stringWithFormat:@"%@   %@", status ?: @"", self->_screen.details ?: @""];
-        self->_status.toolTip = self->_status.stringValue;
-        [self updateStatsHUD];
-        [self updateIdleCursor];
-        if (!self->_usingUSB && !self->_manualNonUSB && !self->_movie && !self.autotestPath.length && !self->_usbProbeBusy) {
+    _uiTimer = [NSTimer scheduledTimerWithTimeInterval:0.25 repeats:YES block:^(NSTimer *timer) {
+        LVApp *strong = weakSelf;
+        if (!strong) return;
+        NSString *status = strong->_usingUSB && strong.usbIngress.length ? strong.usbIngress : strong.state;
+        strong->_status.stringValue = [NSString stringWithFormat:@"%@   %@", status ?: @"", strong->_screen.details ?: @""];
+        strong->_status.toolTip = strong->_status.stringValue;
+        [strong updateStatsHUD];
+        [strong updateIdleCursor];
+        if (!strong->_usingUSB && !strong->_manualNonUSB && !strong->_movie && !strong.autotestPath.length && !strong->_usbProbeBusy) {
             CFTimeInterval now = CACurrentMediaTime();
-            if (now - self->_lastUSBProbe >= 1.5) {
-                self->_lastUSBProbe = now;
-                self->_usbProbeBusy = YES;
+            if (now - strong->_lastUSBProbe >= 1.5) {
+                strong->_lastUSBProbe = now;
+                strong->_usbProbeBusy = YES;
                 dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
                     BOOL found = LVUSBHasDevice();
                     dispatch_async(dispatch_get_main_queue(), ^{
-                        self->_usbProbeBusy = NO;
-                        if (found && !self->_usingUSB && !self->_manualNonUSB && !self->_movie && !self.autotestPath.length) {
-                            [self usb:nil];
+                        LVApp *s2 = weakSelf;
+                        if (!s2) return;
+                        s2->_usbProbeBusy = NO;
+                        if (found && !s2->_usingUSB && !s2->_manualNonUSB && !s2->_movie && !s2.autotestPath.length) {
+                            [s2 usb:nil];
                         }
                     });
                 });
@@ -968,7 +974,7 @@ enum {
 }
 
 - (void)updateIdleCursor {
-    if (_input.isMouseCaptured) return;
+    if (!_window || !_screen || _input.isMouseCaptured) return;
     BOOL active = [NSApp isActive] && _window.isKeyWindow && _window.visible && NSApp.modalWindow == nil;
     if (!active) {
         [self noteMouseActivity];
@@ -1095,6 +1101,9 @@ enum {
     }
     self.generation += 1;
     [_inputTimer invalidate];
+    _inputTimer = nil;
+    [_uiTimer invalidate];
+    _uiTimer = nil;
     if (_keyMonitor) { [NSEvent removeMonitor:_keyMonitor]; _keyMonitor = nil; }
     if (_mouseMonitor) { [NSEvent removeMonitor:_mouseMonitor]; _mouseMonitor = nil; }
 }

@@ -55,11 +55,33 @@ if "liteview_copy_request" not in text:
         R_TRY(forwarded);""")
     sessions.write_text(text)
 
+if "lv_on_forward" not in text:
+    fwd_sig = "    Result ServerSession::ForwardRequest(const cmif::ServiceDispatchContext &ctx) const {"
+    fwd_parse = "            const auto response = hipcParseResponse(message_buffer);"
+    assert text.count(fwd_sig) == 1 and text.count(fwd_parse) == 1
+    text = text.replace(fwd_sig, "    extern \"C\" __attribute__((weak)) void lv_on_forward(u32, u32, u32, u32);\n" + fwd_sig)
+    text = text.replace(fwd_parse, fwd_parse + """
+            if (lv_on_forward && liteview_copy_request.meta.num_data_words >= 4) {
+                const auto *hdr = reinterpret_cast<const CmifInHeader *>(
+                    cmifGetAlignedDataStart(liteview_copy_request.data.data_words, m_saved_message.GetPointer()));
+                if (hdr && hdr->magic == CMIF_IN_HEADER_MAGIC) {
+                    lv_on_forward(hdr->command_id, response.num_move_handles,
+                                  liteview_copy_request.meta.num_send_buffers + liteview_copy_request.meta.num_send_statics,
+                                  liteview_copy_request.meta.num_recv_buffers + liteview_copy_request.meta.num_recv_statics);
+                }
+            }""")
+    sessions.write_text(text)
+
 # The observer consumes neither the software JPEG decoder nor its SDK headers.
+# Also disable GCC precompiled headers (~491 MB) so libstratosphere builds on low-disk hosts.
 library_make = root / "libraries/libstratosphere/libstratosphere.mk"
 text = library_make.read_text()
 line = "CPPFILES    :=\t$(call FIND_SOURCE_FILES,$(SOURCES),cpp)"
 assert text.count(line) == 1
 skip = "CPPFILES    := $(filter-out decodersrv_software_jpeg_%,$(CPPFILES))"
 if skip not in text:
-    library_make.write_text(text.replace(line, f"{line}\n{skip}"))
+    text = text.replace(line, f"{line}\n{skip}")
+pch_line = "PRECOMPILED_HEADERS := include/stratosphere.hpp"
+if pch_line in text:
+    text = text.replace(pch_line, "PRECOMPILED_HEADERS :=")
+library_make.write_text(text)

@@ -10,6 +10,9 @@
 #define LV_SHM_MAGIC0       0x53564C55u /* 'ULVS' */
 #define LV_SHM_MAGIC1       0x31304D48u /* 'HM01' */
 #define LV_FRAME_READ_LEASE (UINT64_C(1) << 0)
+#define LV_FRAME_FLAG_OVERLAY (UINT64_C(1) << 2)
+#define LV_FRAME_FLAG_APPLET  (UINT64_C(1) << 3)
+#define LV_FRAME_FLAG_OVERLAY_CLEAR (UINT64_C(1) << 4)
 
 enum {
     LV_CAP_CMD_SUBMIT_FRAME = 1,

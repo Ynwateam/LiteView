@@ -10,7 +10,16 @@ enum {
     LV_VIC_SET_OUT_LUMA     = 0x720,
     LV_VIC_SET_OUT_CHROMA_U = 0x724,
     LV_VIC_SET_SLOT0_LUMA   = 0x400,
+    LV_VIC_SET_SLOT1_LUMA   = 0x460,
     LV_VIC_EXECUTE          = 0x300,
+
+    LV_VIC_BLEND_SRCFACTC_K1              = 0,
+    LV_VIC_BLEND_SRCFACTC_K1_TIMES_SRC    = 3,
+    LV_VIC_BLEND_DSTFACTC_NEG_K1_TIMES_SRC = 4,
+    LV_VIC_BLEND_DSTFACTC_ZERO            = 5,
+    LV_VIC_BLEND_SRCFACTA_K1              = 0,
+    LV_VIC_BLEND_DSTFACTA_NEG_K1_TIMES_SRC = 1,
+    LV_VIC_BLEND_DSTFACTA_ZERO            = 2,
 
     LV_VIC_FMT_A8B8G8R8     = 32, /* Little-endian RGBA8888 */
     LV_VIC_FMT_A8R8G8B8     = 31, /* Little-endian BGRA8888 */
@@ -207,7 +216,8 @@ static Result vic_submit_nv12_convert(LvVicContext *ctx,
                                       uint32_t dst_w, uint32_t dst_h, uint32_t dst_pitch,
                                       uint32_t dst_iova, uint32_t dst_uv_offset,
                                       uint32_t out_blk_kind, uint32_t out_blk_height,
-                                      uint32_t rgba_pixel_format, NvFence *completion) {
+                                      uint32_t rgba_pixel_format,
+                                      const LvVicOverlay *overlay, NvFence *completion) {
     if (!ctx || !ctx->initialized || !src || !src_iova || !dst_iova || !dst_w || !dst_h || !dst_pitch) {
         return MAKERESULT(Module_Libnx, LibnxError_BadInput);
     }
@@ -276,6 +286,58 @@ static Result vic_submit_nv12_convert(LvVicContext *ctx,
     slot->slotSurfaceConfig.SlotChromaWidth    = 0x3FFFu;
     slot->slotSurfaceConfig.SlotChromaHeight   = 0x3FFFu;
 
+    const bool use_overlay = overlay && overlay->iova && overlay->width && overlay->height &&
+                             overlay->pitch >= overlay->width * 4u &&
+                             overlay->dst_w && overlay->dst_h &&
+                             overlay->dst_x < dst_w && overlay->dst_y < dst_h;
+    if (use_overlay) {
+        slot->blendingSlotStruct.AlphaK1             = 1023;
+        slot->blendingSlotStruct.SrcFactCMatchSelect = LV_VIC_BLEND_SRCFACTC_K1;
+        slot->blendingSlotStruct.DstFactCMatchSelect = LV_VIC_BLEND_DSTFACTC_ZERO;
+        slot->blendingSlotStruct.SrcFactAMatchSelect = LV_VIC_BLEND_SRCFACTA_K1;
+        slot->blendingSlotStruct.DstFactAMatchSelect = LV_VIC_BLEND_DSTFACTA_ZERO;
+
+        uint32_t ovl_r = overlay->dst_x + overlay->dst_w - 1u;
+        uint32_t ovl_b = overlay->dst_y + overlay->dst_h - 1u;
+        if (ovl_r >= dst_w) ovl_r = dst_w - 1u;
+        if (ovl_b >= dst_h) ovl_b = dst_h - 1u;
+
+        VicSlotStruct *ovl = &cfg->slotStruct[1];
+        ovl->slotConfig.SlotEnable         = 1;
+        ovl->slotConfig.CurrentFieldEnable = 1;
+        ovl->slotConfig.SoftClampLow       = 0;
+        ovl->slotConfig.SoftClampHigh      = 1023;
+        ovl->slotConfig.PlanarAlpha        = 1023;
+        ovl->slotConfig.ConstantAlpha      = 0; /* Per-pixel alpha from RGBA_8888 */
+        ovl->slotConfig.SourceRectLeft     = 0;
+        ovl->slotConfig.SourceRectRight    = (overlay->width - 1u) << 16;
+        ovl->slotConfig.SourceRectTop      = 0;
+        ovl->slotConfig.SourceRectBottom   = (overlay->height - 1u) << 16;
+        ovl->slotConfig.DestRectLeft       = overlay->dst_x;
+        ovl->slotConfig.DestRectRight      = ovl_r;
+        ovl->slotConfig.DestRectTop        = overlay->dst_y;
+        ovl->slotConfig.DestRectBottom     = ovl_b;
+
+        ovl->slotSurfaceConfig.SlotPixelFormat    = LV_VIC_FMT_A8B8G8R8;
+        ovl->slotSurfaceConfig.SlotChromaLocHoriz = 0;
+        ovl->slotSurfaceConfig.SlotChromaLocVert  = 0;
+        ovl->slotSurfaceConfig.SlotBlkKind        = LV_VIC_BLK_PITCH;
+        ovl->slotSurfaceConfig.SlotBlkHeight      = 0;
+        ovl->slotSurfaceConfig.SlotCacheWidth     = 3; /* 128Bx2 for pitch */
+        ovl->slotSurfaceConfig.SlotSurfaceWidth   = overlay->width - 1u;
+        ovl->slotSurfaceConfig.SlotSurfaceHeight  = overlay->height - 1u;
+        ovl->slotSurfaceConfig.SlotLumaWidth      = (overlay->pitch / 4u) - 1u;
+        ovl->slotSurfaceConfig.SlotLumaHeight     = overlay->height - 1u;
+        ovl->slotSurfaceConfig.SlotChromaWidth    = 0x3FFFu;
+        ovl->slotSurfaceConfig.SlotChromaHeight   = 0x3FFFu;
+
+        ovl->blendingSlotStruct.AlphaK1             = 1023;
+        ovl->blendingSlotStruct.SrcFactCMatchSelect = LV_VIC_BLEND_SRCFACTC_K1_TIMES_SRC;
+        ovl->blendingSlotStruct.DstFactCMatchSelect = LV_VIC_BLEND_DSTFACTC_NEG_K1_TIMES_SRC;
+        ovl->blendingSlotStruct.SrcFactAMatchSelect = LV_VIC_BLEND_SRCFACTA_K1;
+        ovl->blendingSlotStruct.DstFactAMatchSelect = LV_VIC_BLEND_DSTFACTA_NEG_K1_TIMES_SRC;
+    }
+
     uint32_t *cmds = (uint32_t *)((uint8_t *)ctx->ctrl_mem + LV_VIC_CMD_OFFSET);
     uint32_t *w = cmds;
     *w++ = (0u << 28) | ((uint32_t)LV_VIC_CLASS_ID << 6); /* HCFSETCL class 0x5D */
@@ -283,6 +345,9 @@ static Result vic_submit_nv12_convert(LvVicContext *ctx,
                         ((uint32_t)(sizeof(VicConfigStruct) >> 4) << 16) | (1u << 8) | 1u);
     w = push_thi_method(w, LV_VIC_SET_CONFIG, (ctx->ctrl_iova + LV_VIC_CFG_OFFSET) >> 8);
     w = push_thi_method(w, LV_VIC_SET_SLOT0_LUMA, (src_iova + src->offset) >> 8);
+    if (use_overlay) {
+        w = push_thi_method(w, LV_VIC_SET_SLOT1_LUMA, overlay->iova >> 8);
+    }
     w = push_thi_method(w, LV_VIC_SET_OUT_LUMA, dst_iova >> 8);
     w = push_thi_method(w, LV_VIC_SET_OUT_CHROMA_U, (dst_iova + dst_uv_offset) >> 8);
     w = push_thi_method(w, LV_VIC_EXECUTE, 1u << 8); /* AWAKEN ENABLE */
@@ -313,7 +378,7 @@ Result lv_vic_convert_rgba_to_nv12(LvVicContext *ctx,
     Result rc = vic_submit_nv12_convert(ctx, src, src_iova,
                                         dst->width, dst->height, dst->pitch,
                                         dst->iova, dst->uv_offset,
-                                        LV_VIC_BLK_PITCH, 0u, rgba_pixel_format, &fence);
+                                        LV_VIC_BLK_PITCH, 0u, rgba_pixel_format, NULL, &fence);
     return R_FAILED(rc) ? rc : nvFenceWait(&fence, 500000);
 }
 
@@ -322,9 +387,21 @@ Result lv_vic_convert_rgba_to_nv12_bl(LvVicContext *ctx,
                                       uint32_t dst_w, uint32_t dst_h, uint32_t dst_pitch,
                                       uint32_t dst_iova, uint32_t dst_uv_offset,
                                       uint32_t dst_blk_height, uint32_t rgba_pixel_format) {
+    return lv_vic_convert_rgba_to_nv12_bl_ovl(ctx, src, src_iova, dst_w, dst_h, dst_pitch,
+                                              dst_iova, dst_uv_offset, dst_blk_height,
+                                              rgba_pixel_format, NULL);
+}
+
+Result lv_vic_convert_rgba_to_nv12_bl_ovl(LvVicContext *ctx,
+                                          const LvCaptureSurface *src, uint32_t src_iova,
+                                          uint32_t dst_w, uint32_t dst_h, uint32_t dst_pitch,
+                                          uint32_t dst_iova, uint32_t dst_uv_offset,
+                                          uint32_t dst_blk_height, uint32_t rgba_pixel_format,
+                                          const LvVicOverlay *overlay) {
     NvFence fence = {0};
-    Result rc = lv_vic_submit_rgba_to_nv12_bl(ctx, src, src_iova, dst_w, dst_h, dst_pitch,
-                                            dst_iova, dst_uv_offset, dst_blk_height, rgba_pixel_format, &fence);
+    Result rc = lv_vic_submit_rgba_to_nv12_bl_ovl(ctx, src, src_iova, dst_w, dst_h, dst_pitch,
+                                                dst_iova, dst_uv_offset, dst_blk_height,
+                                                rgba_pixel_format, overlay, &fence);
     return R_FAILED(rc) ? rc : nvFenceWait(&fence, 500000);
 }
 
@@ -334,11 +411,24 @@ Result lv_vic_submit_rgba_to_nv12_bl(LvVicContext *ctx,
                                      uint32_t dst_iova, uint32_t dst_uv_offset,
                                      uint32_t dst_blk_height, uint32_t rgba_pixel_format,
                                      NvFence *completion) {
+    return lv_vic_submit_rgba_to_nv12_bl_ovl(ctx, src, src_iova, dst_w, dst_h, dst_pitch,
+                                             dst_iova, dst_uv_offset, dst_blk_height,
+                                             rgba_pixel_format, NULL, completion);
+}
+
+Result lv_vic_submit_rgba_to_nv12_bl_ovl(LvVicContext *ctx,
+                                         const LvCaptureSurface *src, uint32_t src_iova,
+                                         uint32_t dst_w, uint32_t dst_h, uint32_t dst_pitch,
+                                         uint32_t dst_iova, uint32_t dst_uv_offset,
+                                         uint32_t dst_blk_height, uint32_t rgba_pixel_format,
+                                         const LvVicOverlay *overlay,
+                                         NvFence *completion) {
     if (!completion) return MAKERESULT(Module_Libnx, LibnxError_BadInput);
     return vic_submit_nv12_convert(ctx, src, src_iova,
                                    dst_w, dst_h, dst_pitch,
                                    dst_iova, dst_uv_offset,
-                                   LV_VIC_BLK_16BX2, dst_blk_height, rgba_pixel_format, completion);
+                                   LV_VIC_BLK_16BX2, dst_blk_height, rgba_pixel_format,
+                                   overlay, completion);
 }
 
 Result lv_vic_probe_nv12(uint32_t width, uint32_t height, LvVicProbe *out) {
