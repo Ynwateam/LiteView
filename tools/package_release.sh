@@ -70,8 +70,87 @@ JSON
 mkdir -p "$sd_stage/switch/.overlays"
 cp "$OVL" "$sd_stage/switch/.overlays/LiteView.ovl"
 
+# Visible copy of LiteView.ovl for OpenMTP / Finder users (since .overlays is hidden by default)
+mkdir -p "$sd_stage/Overlay-for-OpenMTP"
+cp "$OVL" "$sd_stage/Overlay-for-OpenMTP/LiteView.ovl"
+
+# macOS one-click SD installer (safely merges atmosphere + switch/.overlays via ditto)
+cat > "$sd_stage/Install-to-Switch-SD.command" << 'CMD'
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")"
+
+echo "=== LiteView Switch SD Installer ==="
+echo ""
+
+targets=()
+for vol in /Volumes/*; do
+    if [ -d "$vol/atmosphere" ]; then
+        targets+=("$vol")
+    fi
+done
+
+if [ "${#targets[@]}" -eq 0 ]; then
+    echo "SD-карта Switch (с папкой /atmosphere) не найдена в /Volumes."
+    echo "Подключите её через Hekate -> USB Tools -> SD Card или картридер и запустите снова."
+    echo ""
+    read -n 1 -s -r -p "Нажмите любую клавишу для выхода..."
+    exit 1
+fi
+
+if [ "${#targets[@]}" -eq 1 ]; then
+    SD="${targets[0]}"
+else
+    echo "Найдено несколько томов с /atmosphere:"
+    for i in "${!targets[@]}"; do
+        echo "  $((i + 1))) ${targets[$i]}"
+    done
+    read -r -p "Выберите номер [1]: " choice
+    choice="${choice:-1}"
+    SD="${targets[$((choice - 1))]}"
+fi
+
+echo "Устанавливаю LiteView на: $SD"
+ditto atmosphere "$SD/atmosphere"
+ditto switch "$SD/switch"
+
+echo ""
+echo "Готово! Установлены:"
+echo "  - $SD/atmosphere/contents/4200000000004C56/exefs.nsp"
+echo "  - $SD/atmosphere/contents/4200000000004c57/exefs.nsp"
+echo "  - $SD/switch/.overlays/LiteView.ovl"
+echo ""
+
+read -r -p "Извлечь SD-карту безопасно прямо сейчас? [Y/n]: " eject_ans
+if [[ ! "${eject_ans:-Y}" =~ ^[Nn]$ ]]; then
+    diskutil eject "$SD"
+fi
+
+echo "Перезагрузите Switch в Atmosphère."
+read -n 1 -s -r -p "Нажмите любую клавишу для закрытия окна..."
+CMD
+chmod +x "$sd_stage/Install-to-Switch-SD.command"
+
+cat > "$sd_stage/README-INSTALL.txt" << 'TXT'
+=== Установка на Switch с Mac ===
+
+1) Через Hekate (USB Tools -> SD Card) или картридер (САМЫЙ ПРОСТОЙ СПОСОБ):
+   - Дважды кликните Install-to-Switch-SD.command
+   - Скрипт сам найдёт SD-карту и аккуратно объединит файлы (ничего лишнего не сотрёт).
+   - НЕ перетаскивайте папку atmosphere в Finder с кнопкой «Заменить» (Replace)!
+
+2) Через OpenMTP / DBI (MTP):
+   - Папки с точкой (switch/.overlays) в OpenMTP и Finder по умолчанию скрыты.
+   - Скопируйте папку atmosphere в корень SD-карты.
+   - Файл Overlay-for-OpenMTP/LiteView.ovl скопируйте на Switch в папку switch/.overlays/
+     (в OpenMTP включите «Show Hidden Files» в настройках, чтобы увидеть .overlays).
+
+3) Windows / распаковка напрямую в корень SD:
+   - Скопируйте папки atmosphere и switch в корень SD-карты с заменой/слиянием.
+TXT
+
 SD_ZIP="LiteView-${VER}-Switch-SD.zip"
-(cd "$sd_stage" && zip -r -X "$OLDPWD/dist/$SD_ZIP" atmosphere switch >/dev/null)
+(cd "$sd_stage" && zip -r -X "$OLDPWD/dist/$SD_ZIP" atmosphere switch Overlay-for-OpenMTP Install-to-Switch-SD.command README-INSTALL.txt >/dev/null)
 
 # 3. Checksums
 (cd dist && shasum -a 256 "$DMG_NAME" "$SD_ZIP" > SHA256SUMS.txt)

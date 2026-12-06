@@ -16,12 +16,16 @@
    ```
 
 ### 2. Nintendo Switch — `LiteView-v1.1.0-Switch-SD.zip`
-1. Откройте SD-карту Switch (через картридер или `Hekate → USB Tools → SD Card`).
-2. **Распакуйте содержимое архива в корень SD-карты** с заменой файлов. Внутри уже разложено всё необходимое:
-   - `atmosphere/contents/4200000000004C56/` — основной модуль `liteview-nx` (USB, аудио, ввод)
-   - `atmosphere/contents/4200000000004c57/` — перехватчик `liteview_vi` (H.264 в играх, HOME Menu и Tesla)
-   - `switch/.overlays/LiteView.ovl` — оверлей для Tesla
-3. Перезагрузите Switch в **Atmosphère**, подключите кабель **USB-C ↔ Mac** и откройте **LiteView**.
+Распакуйте архив и перенесите файлы на SD-карту одним из двух способов:
+
+- **На Mac через Hekate (`USB Tools → SD Card`) или картридер (проще всего):**
+  1. Запустите **`Install-to-Switch-SD.command`** из распакованного архива — скрипт сам найдёт SD-карту, безопасно объединит `atmosphere` и `switch/.overlays/LiteView.ovl` через `ditto` и предложит извлечь карту.
+  > ⚠️ **Не нажимайте «Заменить» (Replace)** при ручном перетаскивании `atmosphere` в Finder, иначе macOS сотрёт остальное содержимое `/atmosphere` на карте. Используйте только **«Объединить» (Merge)** или скрипт `Install-to-Switch-SD.command`.
+- **Через OpenMTP / DBI (MTP) или Windows:**
+  1. Скопируйте папку `atmosphere` в корень SD-карты (внутри модули `4200000000004C56` и `4200000000004c57`).
+  2. Скопируйте **`Overlay-for-OpenMTP/LiteView.ovl`** в `switch/.overlays/LiteView.ovl` на SD-карте. *(Папка `.overlays` начинается с точки и по умолчанию скрыта в OpenMTP и Finder; в Finder её можно показать нажатием `⌘⇧.`, в OpenMTP — опцией «Show Hidden Files».)*
+
+Затем перезагрузите Switch в **Atmosphère**, подключите кабель **USB-C ↔ Mac** и откройте **LiteView**.
 
 > ⚠️ Если на Switch установлен **SysDVR**, отключите в нём USB-стриминг (например, через `ovlSysmodules`), чтобы модули не конфликтовали за USB-интерфейс.
 
