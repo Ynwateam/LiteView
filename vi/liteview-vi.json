@@ -26,6 +26,7 @@
     "nvdrv:a",
     "nvdrv:s",
     "fsp-srv",
+    "pm:dmnt",
     "set:sys",
     "set",
     "fatal:u"

@@ -19,6 +19,33 @@ namespace ams::sf::impl {
     extern thread_local os::NativeHandle g_liteview_child_handle;
 }
 
+namespace ams::liteview {
+    struct SharedPresent {
+        u32 fence_count;
+        LvViFence fences[LV_VI_MAX_FENCES];
+        s32 crop[4];
+        u32 transform;
+        s32 swap_interval;
+        u64 layer;
+        s64 slot;
+    };
+    static_assert(sizeof(SharedPresent) == 0x50 && offsetof(SharedPresent, layer) == 0x40);
+
+    struct SharedAcquire {
+        u32 fence_count;
+        LvViFence fences[LV_VI_MAX_FENCES];
+        s32 available[4];
+        s64 slot;
+    };
+    static_assert(sizeof(SharedAcquire) == 0x40 && offsetof(SharedAcquire, slot) == 0x38);
+}
+
+#define LV_SYSTEM_DISPLAY(C, H) \
+    AMS_SF_METHOD_INFO(C, H, 8254, Result, AcquireShared, (sf::Out<::ams::liteview::SharedAcquire> out, u64 layer), (out, layer)) \
+    AMS_SF_METHOD_INFO(C, H, 8255, Result, PresentShared, (const ::ams::liteview::SharedPresent &frame), (frame))
+
+AMS_SF_DEFINE_MITM_INTERFACE(ams::liteview, ISystemDisplay, LV_SYSTEM_DISPLAY, 0x4C564953)
+
 #define LV_BINDER(C, H) \
     AMS_SF_METHOD_INFO(C, H, 0, Result, Transact, (s32 id, u32 operation, u32 flags, const sf::InMapAliasBuffer &in, const sf::OutMapAliasBuffer &out), (id, operation, flags, in, out)) \
     AMS_SF_METHOD_INFO(C, H, 3, Result, TransactAuto, (s32 id, u32 operation, u32 flags, const sf::InAutoSelectBuffer &in, const sf::OutAutoSelectBuffer &out), (id, operation, flags, in, out))
@@ -27,6 +54,7 @@ AMS_SF_DEFINE_MITM_INTERFACE(ams::liteview, IBinder, LV_BINDER, 0xC2B56641)
 
 #define LV_APPLICATION(C, H) \
     AMS_SF_METHOD_INFO(C, H, 100, Result, OpenBinder, (sf::Out<sf::SharedPointer<::ams::liteview::IBinder>> out), (out)) \
+    AMS_SF_METHOD_INFO(C, H, 101, Result, OpenSystemDisplay, (sf::Out<sf::SharedPointer<::ams::liteview::ISystemDisplay>> out), (out)) \
     AMS_SF_METHOD_INFO(C, H, 103, Result, OpenIndirectBinder, (sf::Out<sf::SharedPointer<::ams::liteview::IBinder>> out), (out))
 
 AMS_SF_DEFINE_MITM_INTERFACE(ams::liteview, IApplication, LV_APPLICATION, 0x103CB257)
@@ -538,6 +566,142 @@ namespace {
         }
     };
 
+    struct SharedUiPool {
+        u64 pid;
+        u64 address;
+    };
+    SharedUiPool ui_pool{};
+    u64 retry_ui_pool = 0;
+
+    SharedUiPool FindSharedUiPool(u64 now) {
+        if (ui_pool.address || now < retry_ui_pool) return ui_pool;
+        retry_ui_pool = now + armNsToTicks(1000000000ULL);
+        // This geometry is specific to the handheld shared display on 20.5.0.
+        if (hosversionGet() != MAKEHOSVERSION(20, 5, 0)) return {};
+
+        Result rc = pmdmntInitialize();
+        if (R_FAILED(rc)) {
+            Log("shared_ui_pm rc=%08x\n", rc.GetValue());
+            return {};
+        }
+        ON_SCOPE_EXIT { pmdmntExit(); };
+
+        os::ProcessId pid{};
+        rc = pm::dmnt::GetProcessId(&pid, ncm::ProgramId{LV_SYSTEM_VI_PROGRAM_ID});
+        if (R_FAILED(rc)) {
+            Log("shared_ui_pid rc=%08x\n", rc.GetValue());
+            return {};
+        }
+        os::NativeHandle handle = os::InvalidNativeHandle;
+        ncm::ProgramLocation location{};
+        cfg::OverrideStatus status{};
+        rc = pm::dmnt::AtmosphereGetProcessInfo(&handle, &location, &status, pid);
+        if (R_FAILED(rc)) {
+            Log("shared_ui_process rc=%08x\n", rc.GetValue());
+            return {};
+        }
+        ON_SCOPE_EXIT { os::CloseNativeHandle(handle); };
+
+        u64 base = 0;
+        for (u64 at = 0, count = 0; count < 4096; ++count) {
+            ::MemoryInfo info{};
+            u32 pages = 0;
+            if (R_FAILED(::svcQueryProcessMemory(&info, &pages, handle, at))) break;
+            if (info.addr && info.size == LV_UI_POOL_BYTES &&
+                info.device_refcount >= 2 && (info.attr & MemAttr_IsDeviceMapped) &&
+                (info.perm & Perm_R) && !(info.perm & Perm_X)) {
+                if (base) {
+                    Log("shared_ui_pool ambiguous\n");
+                    return {};
+                }
+                base = info.addr;
+            }
+            if (info.size > UINT64_MAX - info.addr || info.addr + info.size <= at) break;
+            at = info.addr + info.size;
+        }
+        if (!base) {
+            Log("shared_ui_pool missing\n");
+            return {};
+        }
+        ui_pool = {pid.value, base};
+        Log("shared_ui_pool size=%u pid=%llu\n", LV_UI_POOL_BYTES,
+            static_cast<unsigned long long>(ui_pool.pid));
+        return ui_pool;
+    }
+
+    class SystemDisplay : public sf::MitmServiceImplBase {
+      public:
+        using MitmServiceImplBase::MitmServiceImplBase;
+        static bool ShouldMitm(const sm::MitmProcessInfo &) { return false; }
+
+        Result AcquireShared(sf::Out<SharedAcquire> out, u64 layer) {
+            SharedAcquire response{};
+            R_TRY(serviceDispatchInOut(m_forward_service.get(), 8254, layer, response));
+            if (IsTargetApplet(m_client_info.program_id) && ui_pool.address && ValidSlot(response.slot)) {
+                // Invalidate before returning the acquired slot to the renderer.
+                const u64 tick = armGetSystemTick();
+                LvViFrame message = MakeFrame(ui_pool, response.slot, LV_FRAME_FLAG_UI_ACQUIRE, tick);
+                AMS_UNUSED(Capture(message, tick));
+            }
+            out.SetValue(response);
+            R_SUCCEED();
+        }
+
+        Result PresentShared(const SharedPresent &frame) {
+            R_TRY(serviceDispatchIn(m_forward_service.get(), 8255, frame));
+            if (!IsTargetApplet(m_client_info.program_id)) R_SUCCEED();
+            if (++presents == 1) {
+                Log("shared_ui_present tid=%016llx layer=%llu slot=%lld fences=%u crop=%d,%d,%d,%d xf=%u\n",
+                    static_cast<unsigned long long>(m_client_info.program_id.value),
+                    static_cast<unsigned long long>(frame.layer), static_cast<long long>(frame.slot),
+                    frame.fence_count, frame.crop[0], frame.crop[1], frame.crop[2], frame.crop[3], frame.transform);
+            }
+            if (!ValidSlot(frame.slot) || !frame.layer || !frame.fence_count ||
+                frame.fence_count > LV_VI_MAX_FENCES || frame.transform ||
+                frame.crop[0] || frame.crop[1] ||
+                (frame.crop[2] && frame.crop[2] != LV_UI_WIDTH) ||
+                (frame.crop[3] && frame.crop[3] != LV_UI_HEIGHT)) R_SUCCEED();
+
+            const u64 tick = armGetSystemTick();
+            const auto pool = FindSharedUiPool(tick);
+            if (!pool.address) R_SUCCEED();
+            auto message = MakeFrame(pool, frame.slot, 0, tick);
+            message.fence_count = frame.fence_count;
+            for (u32 i = 0; i < frame.fence_count; ++i) message.fences[i] = frame.fences[i];
+            const Result rc = Capture(message, tick);
+            if (++offers == 1 || offers % 120 == 0) {
+                Log("shared_ui_offer n=%llu slot=%lld rc=%08x\n",
+                    static_cast<unsigned long long>(offers), static_cast<long long>(frame.slot), rc.GetValue());
+            }
+            R_SUCCEED();
+        }
+
+      private:
+        u64 presents = 0;
+        u64 offers = 0;
+
+        static bool ValidSlot(s64 slot) {
+            return slot >= 0 && slot < LV_UI_SLOT_COUNT;
+        }
+
+        static LvViFrame MakeFrame(SharedUiPool pool, s64 slot, u64 flags, u64 tick) {
+            LvViFrame msg{};
+            msg.program_id = LV_SYSTEM_VI_PROGRAM_ID;
+            msg.process_id = pool.pid;
+            msg.allocation_address = pool.address;
+            msg.allocation_size = LV_UI_POOL_BYTES;
+            msg.frame = {
+                .magic = LV_CAP_MAGIC, .nvmap_id = 1u, .syncpt_id = 0, .syncpt_val = 0,
+                .width = LV_UI_WIDTH, .height = LV_UI_HEIGHT, .pitch = LV_UI_PITCH,
+                .offset = static_cast<u32>(slot) * LV_UI_SLOT_BYTES,
+                .block_height_log2 = LV_UI_BLOCK_HEIGHT_LOG2, .pixel_format = PIXEL_FORMAT_RGBA_8888,
+                .frame_seq = ++capture_sequence, .pts_us = armTicksToNs(tick) / 1000,
+                .reserved = LV_FRAME_FLAG_APPLET | LV_FRAME_FLAG_SHARED_UI | flags,
+            };
+            return msg;
+        }
+    };
+
     class Application : public sf::MitmServiceImplBase {
       public:
         using MitmServiceImplBase::MitmServiceImplBase;
@@ -545,6 +709,14 @@ namespace {
 
         Result OpenBinder(sf::Out<sf::SharedPointer<IBinder>> out) {
             R_RETURN(OpenBinderCmd(out, 100));
+        }
+
+        Result OpenSystemDisplay(sf::Out<sf::SharedPointer<ISystemDisplay>> out) {
+            ::Service child{};
+            R_TRY(serviceDispatch(m_forward_service.get(), 101,
+                .out_num_objects = 1, .out_objects = &child));
+            WrapChild<ISystemDisplay, SystemDisplay>(out, child, m_client_info, "vi_system");
+            R_SUCCEED();
         }
 
         Result OpenIndirectBinder(sf::Out<sf::SharedPointer<IBinder>> out) {

@@ -118,6 +118,8 @@ static bool g_capssc_inited = false;
 static Mutex g_vi_lock;
 static Mutex g_ovl_lock;
 static CondVar g_vi_wake;
+static u64 g_shared_ui_pid;
+static u64 g_shared_ui_seq[LV_UI_SLOT_COUNT];
 static struct {
     LvViFrame latest;
     u64 tick;
@@ -722,21 +724,19 @@ static Result ring_encode_avcc_zerocopy(LvNvenc *enc, u64 pts, u32 *avcc_len_out
     return 0;
 }
 
-static Result capssc_open(void) {
-    if (g_capssc_inited) return 0;
-    Result rc = smInitialize();
-    if (R_FAILED(rc)) return rc;
-    rc = capsscInitialize();
-    smExit();
-    g_capssc_inited = R_SUCCEEDED(rc);
-    return rc;
-}
-
 static bool try_capture_menu_jpeg(u8 *vbuf, size_t vbuf_cap, Result *err_out) {
-    Result rc = capssc_open();
-    if (R_FAILED(rc)) {
-        if (err_out) *err_out = rc;
-        return false;
+    if (!g_capssc_inited) {
+        if (R_FAILED(smInitialize())) {
+            if (err_out) *err_out = MAKERESULT(Module_Libnx, LibnxError_InitFail_SM);
+            return false;
+        }
+        Result irc = capsscInitialize();
+        smExit();
+        if (R_FAILED(irc)) {
+            if (err_out) *err_out = irc;
+            return false;
+        }
+        g_capssc_inited = true;
     }
     u64 jsz = 0;
     Result jrc = capsscCaptureJpegScreenShot(&jsz, vbuf, vbuf_cap, ViLayerStack_Default, 100000000ULL);
@@ -1180,7 +1180,24 @@ static void pipe_init_record(const LvNvencInitReport *report, Result rc) {
 static Result vi_frame_offer(const LvViFrame *frame) {
     mutexLock(&g_vi_lock);
     u64 now = armGetSystemTick();
-    if (frame->frame.reserved & LV_FRAME_FLAG_OVERLAY) {
+    const u64 flags = frame->frame.reserved;
+    if (flags & LV_FRAME_FLAG_SHARED_UI) {
+        const u32 slot = frame->frame.offset / LV_UI_SLOT_BYTES;
+        if (g_shared_ui_pid != frame->process_id) {
+            g_shared_ui_pid = frame->process_id;
+            memset(g_shared_ui_seq, 0, sizeof(g_shared_ui_seq));
+        }
+        if (flags & LV_FRAME_FLAG_UI_ACQUIRE) {
+            g_shared_ui_seq[slot] = 0;
+            if ((g_vi.latest.frame.reserved & LV_FRAME_FLAG_SHARED_UI) &&
+                g_vi.latest.process_id == frame->process_id &&
+                g_vi.latest.frame.offset == frame->frame.offset) g_vi.has_new = false;
+            mutexUnlock(&g_vi_lock);
+            return 0;
+        }
+        g_shared_ui_seq[slot] = frame->frame.frame_seq;
+    }
+    if (flags & LV_FRAME_FLAG_OVERLAY) {
         g_vi_ovl.latest = *frame;
         g_vi_ovl.tick = now;
         g_vi_ovl.has_new = true;
@@ -1227,6 +1244,19 @@ static bool vi_frame_valid(const LvViFrame *request) {
         request->fence_count > LV_VI_MAX_FENCES) {
         return false;
     }
+    if (f->reserved & LV_FRAME_FLAG_SHARED_UI) {
+        const u64 flags = f->reserved;
+        const u64 allowed = LV_FRAME_FLAG_SHARED_UI | LV_FRAME_FLAG_UI_ACQUIRE | LV_FRAME_FLAG_APPLET;
+        return !(flags & ~allowed) && (flags & LV_FRAME_FLAG_APPLET) &&
+               request->program_id == LV_SYSTEM_VI_PROGRAM_ID &&
+               request->process_id && request->allocation_address && !(request->allocation_address & 0xFFFu) &&
+               request->allocation_size == LV_UI_POOL_BYTES &&
+               f->width == LV_UI_WIDTH && f->height == LV_UI_HEIGHT && f->pitch == LV_UI_PITCH &&
+               f->block_height_log2 == LV_UI_BLOCK_HEIGHT_LOG2 && f->pixel_format == PIXEL_FORMAT_RGBA_8888 &&
+               f->offset < LV_UI_POOL_BYTES && f->offset % LV_UI_SLOT_BYTES == 0 &&
+               (flags & LV_FRAME_FLAG_UI_ACQUIRE ? request->fence_count == 0 : request->fence_count > 0);
+    }
+    if (f->reserved & LV_FRAME_FLAG_UI_ACQUIRE) return false;
     if (f->reserved & LV_FRAME_FLAG_OVERLAY) {
         if (f->reserved & LV_FRAME_FLAG_OVERLAY_CLEAR) return true;
         u32 bpp = (f->pixel_format == PIXEL_FORMAT_RGBA_4444) ? 2u : 4u;
@@ -1304,6 +1334,15 @@ static Result vi_read_dmnt(LvGamePipe *pipe, const LvViFrame *request, u64 addre
     return rc;
 }
 
+static bool vi_shared_slot_current(const LvViFrame *request) {
+    const u32 slot = request->frame.offset / LV_UI_SLOT_BYTES;
+    mutexLock(&g_vi_lock);
+    const bool current = g_shared_ui_pid == request->process_id &&
+                         g_shared_ui_seq[slot] == request->frame.frame_seq;
+    mutexUnlock(&g_vi_lock);
+    return current;
+}
+
 static Result vi_take_pixels(LvGamePipe *pipe, const LvViFrame *request, const LvCaptureSurface *surface,
                              int slot, PipeDiagStage *stage, u64 *fence_us, u64 *elapsed_us) {
     *stage = PipeDiagRegistry;
@@ -1325,6 +1364,8 @@ static Result vi_take_pixels(LvGamePipe *pipe, const LvViFrame *request, const L
     }
 
     *stage = PipeDiagCopy;
+    const bool shared_ui = (request->frame.reserved & LV_FRAME_FLAG_SHARED_UI) != 0;
+    if (shared_ui && !vi_shared_slot_current(request)) return KERNELRESULT(TimedOut);
     start = armGetSystemTick();
     const u64 address = request->allocation_address + request->frame.offset;
     if (pipe->debug.started) {
@@ -1332,6 +1373,7 @@ static Result vi_take_pixels(LvGamePipe *pipe, const LvViFrame *request, const L
     } else {
         rc = vi_read_dmnt(pipe, request, address, surface->span, slot);
     }
+    if (R_SUCCEEDED(rc) && shared_ui && !vi_shared_slot_current(request)) rc = KERNELRESULT(TimedOut);
     *elapsed_us = armTicksToNs(armGetSystemTick() - start) / 1000;
     return rc;
 }
@@ -1532,7 +1574,7 @@ static Result vi_convert_pixels(LvGamePipe *pipe, const LvCaptureSurface *surfac
     Result rc = 0;
     if (!pipe->capture_iova[slot]) {
         rc = nvMapCreate(&pipe->capture_map[slot], pipe->capture_memory[slot], pipe->capture_bytes, 0x10000u,
-                         surface->pitch_linear ? NvKind_Pitch : NvKind_Generic_16BX2, true);
+                         NvKind_Generic_16BX2, true);
         if (R_FAILED(rc)) return rc;
         nvioctl_command_buffer_map src = {.handle = nvMapGetHandle(&pipe->capture_map[slot])};
         rc = nvioctlChannel_MapCommandBuffer(pipe->vic.channel, &src, 1, false);
@@ -1545,7 +1587,7 @@ static Result vi_convert_pixels(LvGamePipe *pipe, const LvCaptureSurface *surfac
         } else {
             *stage = PipeDiagVic;
             LvVicOverlay ovl_cfg = {0};
-            const bool has_ovl = !surface->pitch_linear && vi_overlay_build_vic(pipe, &ovl_cfg);
+            const bool has_ovl = vi_overlay_build_vic(pipe, &ovl_cfg);
             NvFence done = {0};
             rc = lv_vic_submit_rgba_to_nv12_bl_ovl(&pipe->vic, surface, pipe->capture_iova[slot], pipe->cfg_w, pipe->cfg_h,
                                                   pipe->enc_pitch, pipe->enc_in_iova, pipe->enc_uv_off,
@@ -1967,62 +2009,6 @@ static void vi_encode_thread_fn(void *arg) {
     }
 }
 
-enum { LV_MENU_WIDTH = 1280, LV_MENU_HEIGHT = 720, LV_MENU_RGBA_BYTES = LV_MENU_WIDTH * LV_MENU_HEIGHT * 4 };
-
-static Result read_menu_rgba(void *dst) {
-    Result rc = capssc_open();
-    if (R_FAILED(rc)) return rc;
-    u64 size = 0, width = 0, height = 0;
-    rc = capsscOpenRawScreenShotReadStream(&size, &width, &height, ViLayerStack_Default, 50000000);
-    if (R_FAILED(rc)) return rc;
-    if (size != LV_MENU_RGBA_BYTES || width != LV_MENU_WIDTH || height != LV_MENU_HEIGHT) {
-        rc = MAKERESULT(Module_Libnx, LibnxError_BadInput);
-    } else if (dst) {
-        u64 read = 0;
-        rc = capsscReadRawScreenShotReadStream(&read, dst, size, 0);
-        if (R_SUCCEEDED(rc) && read != size) rc = MAKERESULT(Module_Libnx, LibnxError_IoError);
-    }
-    const Result close_rc = capsscCloseRawScreenShotReadStream();
-    return R_FAILED(rc) ? rc : close_rc;
-}
-
-static Result stream_menu_rgba(const LvCapConfig *cfg, bool *active) {
-    LvGamePipe *pipe = &g_vi_gpipe;
-    Result rc = 0;
-    if (!*active) {
-        /* Check that the compositor exposes RAW before allocating encoder memory. */
-        rc = read_menu_rgba(NULL);
-        if (R_FAILED(rc)) return rc;
-        *active = true;
-    }
-
-    const LvCapFrame frame = {.width = LV_MENU_WIDTH, .height = LV_MENU_HEIGHT};
-    u32 width, height;
-    vi_output_size(cfg, &frame, &width, &height);
-    LvNvencInitReport report;
-    if (!game_pipe_ensure(pipe, width, height, cfg->bitrate_mbps, LV_MENU_RGBA_BYTES, &report, &rc)) {
-        pipe_init_record(&report, rc);
-        return rc;
-    }
-
-    rc = read_menu_rgba(pipe->capture_memory[0]);
-    if (R_FAILED(rc)) return rc;
-    const u64 pts = armTicksToNs(armGetSystemTick()) / 1000ULL;
-    const LvCaptureSurface surface = {
-        .width = LV_MENU_WIDTH, .height = LV_MENU_HEIGHT, .pitch = LV_MENU_WIDTH * 4u,
-        .span = LV_MENU_RGBA_BYTES, .pitch_linear = true,
-    };
-    PipeDiagStage stage;
-    rc = vi_convert_pixels(pipe, &surface, PIXEL_FORMAT_RGBA_8888, 0, &stage);
-    if (R_FAILED(rc)) return rc;
-
-    u32 bytes = 0, enc_us = 0;
-    bool queued = false;
-    rc = ring_encode_avcc_zerocopy(pipe->enc, pts, &bytes, &enc_us, &queued);
-    if (queued) record_sent_stats(LV_CAP_SRC_MENU, enc_us);
-    return rc;
-}
-
 static void ipc_record(const char *stage, Result rc);
 
 static void video_thread_fn(void *arg) {
@@ -2048,8 +2034,6 @@ static void video_thread_fn(void *arg) {
     u64 next_salty_tick = 0;
     u64 vi_process = 0;
     u64 vi_last_copy = 0;
-    u64 next_menu_raw_attempt = 0;
-    bool menu_raw_active = false;
     bool has_last_slot = false;
     int last_slot = 0;
     LvCaptureSurface last_surface = {0};
@@ -2066,8 +2050,6 @@ static void video_thread_fn(void *arg) {
             vi_encode_drain();
             game_pipe_close(&g_vi_gpipe);
             capssc_close();
-            menu_raw_active = false;
-            next_menu_raw_attempt = 0;
             mutexLock(&g_state_lock);
             g_source = LV_CAP_SRC_OFF;
             g_fps_x10 = 0;
@@ -2108,11 +2090,11 @@ static void video_thread_fn(void *arg) {
         mutexUnlock(&g_vi_lock);
         u64 now_t = armGetSystemTick();
         Result grc = 0;
-        const u64 vi_timeout_ns = (vi.frame.reserved & LV_FRAME_FLAG_APPLET) ? 3000000000ULL : 500000000ULL;
+        const bool shared_ui = (vi.frame.reserved & LV_FRAME_FLAG_SHARED_UI) != 0;
+        const u64 vi_timeout_ns = shared_ui ? 10000000000ULL :
+            ((vi.frame.reserved & LV_FRAME_FLAG_APPLET) ? 3000000000ULL : 500000000ULL);
         if (vi_tick && armTicksToNs(now_t - vi_tick) < vi_timeout_ns) {
-            if (menu_raw_active || vi_process != vi.process_id) {
-                menu_raw_active = false;
-                next_menu_raw_attempt = 0;
+            if (vi_process != vi.process_id) {
                 vi_encode_drain();
                 game_pipe_close(&g_vi_gpipe);
                 next_init_tick = 0;
@@ -2131,6 +2113,7 @@ static void video_thread_fn(void *arg) {
                           vi.frame.nvmap_id, vi.allocation_size);
                 goto capture_jpeg;
             }
+            if (shared_ui) g_vi_gpipe.vi_direct_state = -1;
             if (g_vi_gpipe.vi_direct_state == 0) {
                 LvNvencInitReport nv_rep = {.stage = "open_nv", .system_free = UINT64_MAX, .process_free = UINT64_MAX};
                 if (game_pipe_open_nv(&g_vi_gpipe, &nv_rep, &grc)) {
@@ -2153,7 +2136,7 @@ static void video_thread_fn(void *arg) {
             const bool direct_mode = (g_vi_gpipe.vi_direct_state == 1);
             if (!direct_mode && !g_vi_gpipe.enc) {
                 grc = lv_game_debug_open(&g_vi_gpipe.debug, vi.process_id, vi.program_id);
-                if (R_FAILED(grc) && sm_has_service("dmnt:cht")) {
+                if (R_FAILED(grc) && !shared_ui && sm_has_service("dmnt:cht")) {
                     Result dmnt_rc = vi_debug_owner(&g_vi_gpipe, &vi);
                     if (R_SUCCEEDED(dmnt_rc)) grc = dmnt_rc;
                 }
@@ -2265,7 +2248,11 @@ static void video_thread_fn(void *arg) {
                               vi.fence_count, vi.fences[0].id);
                 }
                 if (ready && stage != PipeDiagFence) pipe_diag(stage, grc, elapsed_us, frame.nvmap_id, surface.span);
+                if (R_FAILED(grc) && ready && stage == PipeDiagCopy && has_last_slot && last_slot == slot) {
+                    has_last_slot = false;
+                }
                 if (R_SUCCEEDED(grc)) {
+                    if (shared_ui && !vi_last_copy) ipc_record("shared_ui_copy", 0);
                     vi_last_copy = armGetSystemTick();
                     last_slot = slot;
                     last_surface = surface;
@@ -2308,12 +2295,6 @@ static void video_thread_fn(void *arg) {
                             armTicksToNs(now_t - game_tick) < 500000000ULL);
 
         if (game_active && now_t >= next_init_tick) {
-            if (menu_raw_active) {
-                game_pipe_close(&g_vi_gpipe);
-                capssc_close();
-                menu_raw_active = false;
-                next_menu_raw_attempt = 0;
-            }
             if (frame.frame_seq == last_enc_seq && frame.pts_us == last_enc_pts && next_init_tick == 0) {
                 svcSleepThread(1000000ULL);
                 continue;
@@ -2423,30 +2404,12 @@ encode_h264:
             continue;
         }
 
-        if (!menu_raw_active && (g_vi_gpipe.nv_inited || g_vi_gpipe.vic_open || g_vi_gpipe.enc)) {
+        if (g_vi_gpipe.nv_inited || g_vi_gpipe.vic_open || g_vi_gpipe.enc) {
             vi_encode_drain();
             game_pipe_close(&g_vi_gpipe);
             g_need_headers = true;
             g_sps_len = 0;
             g_pps_len = 0;
-        }
-
-        if (now_t >= next_menu_raw_attempt) {
-            const bool was_active = menu_raw_active;
-            const Result raw_rc = stream_menu_rgba(&cfg, &menu_raw_active);
-            if (R_SUCCEEDED(raw_rc)) {
-                if (!was_active) ipc_record("menu_raw_h264", 0);
-                const u64 elapsed = armTicksToNs(armGetSystemTick() - now_t);
-                if (elapsed < 16666667ULL) svcSleepThread(16666667ULL - elapsed);
-                continue;
-            }
-            ipc_record("menu_raw_h264", raw_rc);
-            if (menu_raw_active) {
-                game_pipe_close(&g_vi_gpipe);
-                menu_raw_active = false;
-            }
-            capssc_close();
-            next_menu_raw_attempt = now_t + armNsToTicks(5000000000ULL);
         }
 
 capture_jpeg:

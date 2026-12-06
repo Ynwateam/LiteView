@@ -5,7 +5,6 @@ typedef struct {
     uint32_t width, height, pitch, offset, span, block_height_log2;
     uint32_t id;
     uint32_t flip_y;
-    bool pitch_linear;
 } LvCaptureSurface;
 
 typedef enum {

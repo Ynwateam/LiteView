@@ -227,7 +227,7 @@ static Result vic_submit_nv12_convert(LvVicContext *ctx,
 
     uint32_t tile_rows = 8u << src->block_height_log2;
     uint32_t src_luma_w = src->pitch / 4u;
-    uint32_t src_luma_h = src->pitch_linear ? src->height : align_up(src->height, tile_rows);
+    uint32_t src_luma_h = align_up(src->height, tile_rows);
     uint32_t out_luma_h = (out_blk_kind == LV_VIC_BLK_16BX2)
                               ? align_up(dst_h, 8u << out_blk_height)
                               : dst_h;
@@ -276,9 +276,9 @@ static Result vic_submit_nv12_convert(LvVicContext *ctx,
     slot->slotSurfaceConfig.SlotPixelFormat    = vic_pixel_format(rgba_pixel_format);
     slot->slotSurfaceConfig.SlotChromaLocHoriz = 0;
     slot->slotSurfaceConfig.SlotChromaLocVert  = 0;
-    slot->slotSurfaceConfig.SlotBlkKind        = src->pitch_linear ? LV_VIC_BLK_PITCH : LV_VIC_BLK_16BX2;
+    slot->slotSurfaceConfig.SlotBlkKind        = LV_VIC_BLK_16BX2;
     slot->slotSurfaceConfig.SlotBlkHeight      = src->block_height_log2;
-    slot->slotSurfaceConfig.SlotCacheWidth     = src->pitch_linear ? 3u : 1u;
+    slot->slotSurfaceConfig.SlotCacheWidth     = 1; /* 32Bx8 cache width for block-linear */
     slot->slotSurfaceConfig.SlotSurfaceWidth   = src->width - 1u;
     slot->slotSurfaceConfig.SlotSurfaceHeight  = src->height - 1u;
     slot->slotSurfaceConfig.SlotLumaWidth      = src_luma_w - 1u;
