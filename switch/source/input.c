@@ -1,4 +1,5 @@
 #include "input.h"
+#include "../../shared/RumbleBridge.h"
 #include <stdalign.h>
 #include <math.h>
 
@@ -31,6 +32,11 @@ typedef struct {
     Pad pads[LVInputSlots];
     bool open;
     bool rumbleOpen;
+    Service rumbleBridge;
+    bool rumblePermitted;
+    u64 rumblePermitCheck;
+    u64 bridgeRetry;
+    u64 lastRoutes;
     bool rumbleReadLogged;
     bool rumbleSignalLogged;
     u64 retry;
@@ -73,6 +79,9 @@ static u32 buttonColor(unsigned slot) {
 }
 
 static void closeRumble(Pads *pads) {
+    serviceClose(&pads->rumbleBridge);
+    pads->lastRoutes = 0;
+    pads->rumblePermitCheck = 0;
     if (!pads->rumbleOpen) return;
     hidExit();
     pads->rumbleOpen = false;
@@ -97,39 +106,96 @@ static LVInputRumble readRumble(Pads *pads, u8 mask, u64 now, void (*log)(const 
         log("input_rumble_hid", rc);
         if (R_FAILED(rc)) return report;
         pads->rumbleOpen = true;
+        static const HidNpadIdType players[LVNpadPlayers] = {
+            HidNpadIdType_No1, HidNpadIdType_No2, HidNpadIdType_No3, HidNpadIdType_No4,
+            HidNpadIdType_No5, HidNpadIdType_No6, HidNpadIdType_No7, HidNpadIdType_No8,
+        };
+        Result setup = hidSetSupportedNpadStyleSet(HidNpadStyleTag_NpadFullKey);
+        if (R_SUCCEEDED(setup)) setup = hidSetSupportedNpadIdType(players, LVNpadPlayers);
+        if (R_SUCCEEDED(setup)) {
+            const struct { u32 revision, padding; u64 aruid; } activate = {
+                hosversionAtLeast(18, 0, 0) ? 5 : hosversionAtLeast(8, 0, 0) ? 3 : 2,
+                0, appletGetAppletResourceUserId(),
+            };
+            setup = serviceDispatchIn(hidGetServiceSession(), 109, activate, .in_send_pid = true);
+        }
+        if (R_FAILED(setup)) log("input_rumble_npad", setup);
     }
 
-    // Match the exact colors assigned to our virtual controller. Slot numbers
-    // are not Nintendo player numbers when physical controllers are connected.
-    for (unsigned player = 0; player < 8; ++player) {
+    if (now >= pads->rumblePermitCheck) {
+        pads->rumblePermitCheck = now + LV_INPUT_RETRY_NS;
+        bool permitted = false;
+        pads->rumblePermitted = R_SUCCEEDED(hidIsVibrationPermitted(&permitted)) && permitted;
+    }
+
+    uint64_t routes = 0;
+    unsigned seen = 0;
+    // Match HDLS identity independently of how HOS numbers native controllers.
+    for (unsigned player = 0; pads->rumblePermitted && player < LVNpadPlayers; ++player) {
         const HidNpadIdType id = (HidNpadIdType)player;
-        if (!(hidGetNpadStyleSet(id) & HidNpadStyleTag_NpadFullKey)) continue;
         HidNpadControllerColor color;
-        if (R_FAILED(hidGetNpadControllerColorSingle(id, &color))) continue;
+        if (!(hidGetNpadStyleSet(id) & HidNpadStyleTag_NpadFullKey) ||
+            R_FAILED(hidGetNpadControllerColorSingle(id, &color))) continue;
         for (unsigned slot = 0; slot < LVInputSlots; ++slot) {
-            if (!(mask & (1u << slot)) || !pads->pads[slot].attached ||
+            if (!(mask & (1u << slot)) || (seen & (1u << slot)) || !pads->pads[slot].attached ||
                 (color.main & 0xFFFFFF00u) != (bodyColor(slot) & 0xFFFFFF00u) ||
                 (color.sub & 0xFFFFFF00u) != (buttonColor(slot) & 0xFFFFFF00u)) continue;
-            for (unsigned side = 0; side < 2; ++side) {
-                HidVibrationDeviceHandle handle = {
-                    .npad_style_index = 3, .player_number = player, .device_idx = side,
-                };
-                HidVibrationValue value;
-                const Result rc = hidGetActualVibrationValue(handle, &value);
-                if (!pads->rumbleReadLogged) {
-                    pads->rumbleReadLogged = true;
-                    log("input_rumble_read", rc);
-                }
-                if (R_FAILED(rc)) continue;
-                const u8 low = vibrationAmplitude(value.amp_low);
-                const u8 high = vibrationAmplitude(value.amp_high);
-                if (low > report.pads[slot].low) report.pads[slot].low = low;
-                if (high > report.pads[slot].high) report.pads[slot].high = high;
-                if ((low || high) && !pads->rumbleSignalLogged) {
+            routes |= (uint64_t)(slot + 1u) << (8u * player);
+            seen |= 1u << slot;
+            break;
+        }
+    }
+    if (routes != pads->lastRoutes) {
+        log("input_rumble_routes", seen);
+        pads->lastRoutes = routes;
+    }
+
+    if (routes && !serviceIsActive(&pads->rumbleBridge) && now >= pads->bridgeRetry) {
+        pads->bridgeRetry = now + LV_INPUT_RETRY_NS;
+        Handle handle = INVALID_HANDLE;
+        const Result rc = svcConnectToNamedPort(&handle, LV_RUMBLE_PORT_NAME);
+        if (R_SUCCEEDED(rc)) serviceCreate(&pads->rumbleBridge, handle);
+        if (R_SUCCEEDED(rc) || !pads->rumbleReadLogged) log("input_rumble_bridge", rc);
+    }
+    if (serviceIsActive(&pads->rumbleBridge)) {
+        const struct { u64 routes, pid; } input = {routes, 0};
+        LVRumbleSnapshot snapshot;
+        const Result rc = serviceDispatchInOut(&pads->rumbleBridge, 0, input, snapshot, .in_send_pid = true);
+        if (R_SUCCEEDED(rc) && lvInputRumbleValid(&snapshot.report)) {
+            report = snapshot.report;
+            for (unsigned slot = 0; slot < LVInputSlots; ++slot) {
+                if (!(seen & snapshot.observed & (1u << slot))) report.pads[slot] = (LVPadRumble){0};
+                if (report.pads[slot].low || report.pads[slot].high) {
+                    if (!pads->rumbleSignalLogged) log("input_rumble_command", 0);
                     pads->rumbleSignalLogged = true;
-                    log("input_rumble_signal", 0);
                 }
             }
+            return report;
+        }
+        serviceClose(&pads->rumbleBridge);
+        pads->bridgeRetry = now + LV_INPUT_RETRY_NS;
+        log("input_rumble_poll", rc);
+    }
+    // Preserve native readback when the optional VI rumble service is unavailable.
+    for (unsigned player = 0; player < LVNpadPlayers; ++player) {
+        const unsigned route = lvRumbleRoute(routes, player);
+        if (!route) continue;
+        LVPadRumble *pad = &report.pads[route - 1];
+        for (unsigned side = 0; side < LVNpadActuators; ++side) {
+            const HidVibrationDeviceHandle handle = {
+                .npad_style_index = LVNpadFullKeyStyle, .player_number = player, .device_idx = side,
+            };
+            HidVibrationValue value;
+            const Result rc = hidGetActualVibrationValue(handle, &value);
+            if (!pads->rumbleReadLogged) {
+                pads->rumbleReadLogged = true;
+                log("input_rumble_read", rc);
+            }
+            if (R_FAILED(rc)) continue;
+            const u8 low = vibrationAmplitude(value.amp_low);
+            const u8 high = vibrationAmplitude(value.amp_high);
+            if (low > pad->low) pad->low = low;
+            if (high > pad->high) pad->high = high;
         }
     }
     return report;

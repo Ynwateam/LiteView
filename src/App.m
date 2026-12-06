@@ -223,6 +223,7 @@ enum {
     NSMenuItem *_hudMenuItem;
     NSMenuItem *_muteMenuItem;
     NSMenuItem *_gamepadStatusItem;
+    NSMenu *_controllerHapticsMenu;
 
     // Persistent FPS / bitrate corner HUD (key 0)
     NSVisualEffectView *_statsHudView;
@@ -503,18 +504,25 @@ enum {
 
 - (void)updateGamepadStatusUI {
     NSArray<GCController *> *controllers = GCController.controllers;
-    _hasConnectedGamepad = controllers.count > 0;
-    if (!_hasConnectedGamepad) {
-        _gamepadStatusItem.title = @"Геймпад: не подключён";
-        return;
+    NSMutableArray<GCController *> *pads = [NSMutableArray array];
+    for (GCController *controller in controllers) {
+        if (controller.extendedGamepad) [pads addObject:controller];
     }
-    GCController *first = controllers.firstObject;
-    NSString *name = first.vendorName.length ? first.vendorName : @"контроллер Mac";
-    if (controllers.count > 1) {
-        _gamepadStatusItem.title = [NSString stringWithFormat:@"Геймпад: %@ (+%lu)", name, (unsigned long)(controllers.count - 1)];
-    } else {
-        _gamepadStatusItem.title = [NSString stringWithFormat:@"Геймпад: %@", name];
+    _hasConnectedGamepad = pads.count > 0;
+    _gamepadStatusItem.title = [NSString stringWithFormat:@"Геймпады Mac · %lu/%u",
+                                (unsigned long)MIN(pads.count, LVInputSlots), LVInputSlots];
+    [_controllerHapticsMenu removeAllItems];
+    for (GCController *controller in pads) {
+        NSString *title = [NSString stringWithFormat:@"Проверить вибрацию · %@", controller.vendorName ?: @"Геймпад"];
+        NSMenuItem *test = [_controllerHapticsMenu addItemWithTitle:title action:@selector(testControllerRumble:) keyEquivalent:@""];
+        test.target = self;
+        test.representedObject = controller;
     }
+    _gamepadStatusItem.enabled = pads.count > 0;
+}
+
+- (void)testControllerRumble:(NSMenuItem *)item {
+    [_input testRumble:item.representedObject];
 }
 
 - (void)selectMode:(NSInteger)mode showHUD:(BOOL)showHUD {
@@ -595,6 +603,7 @@ enum {
     _gamepadsItem.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
     _gamepadsItem.target = self;
     _gamepadsItem.state = NSControlStateValueOn;
+    _input = [LVInput new];
     NSUserDefaults *inputPrefs = NSUserDefaults.standardUserDefaults;
     [inputPrefs registerDefaults:@{@"ControllerMotion": @YES, @"ControllerRumble": @YES}];
     _input.motionEnabled = [inputPrefs boolForKey:@"ControllerMotion"];
@@ -615,9 +624,9 @@ enum {
     releaseInputItem.target = self;
     [inputMenu addItem:[NSMenuItem separatorItem]];
     _gamepadStatusItem = [inputMenu addItemWithTitle:@"Геймпад: не подключён" action:nil keyEquivalent:@""];
-    _gamepadStatusItem.enabled = NO;
+    _controllerHapticsMenu = [[NSMenu alloc] initWithTitle:@"Проверить вибрацию"];
+    _gamepadStatusItem.submenu = _controllerHapticsMenu;
 
-    _input = [LVInput new];
     _input.gamepadForwarding = YES;
     _input.onActivity = ^{ LVWakeUSBInput(); };
     _bindings = [LVBindings restore];
@@ -802,53 +811,50 @@ enum {
     [_window makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
 
-    // Layout-independent number-key shortcuts (1..2 presets, 3 OLED, 4 SMAA, 0 HUD).
+    // Use physical number keys so the shortcuts also work on Russian layouts.
     __weak typeof(self) weakSelf = self;
+    __block unsigned videoKeysHeld = 0;
     NSEventMask keyMask = NSEventMaskKeyDown | NSEventMaskKeyUp | NSEventMaskFlagsChanged;
     _keyMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:keyMask handler:^NSEvent *(NSEvent *event) {
         LVApp *strong = weakSelf;
         if (!strong || NSApp.modalWindow != nil || strong->_window.attachedSheet) return event;
-        if (strong->_input.isMouseCaptured) {
-            if (event.type == NSEventTypeKeyDown && event.keyCode == 53) {
-                [strong releaseKeyboardMouse];
-                return nil;
-            }
-            if (event.type == NSEventTypeKeyDown && (event.modifierFlags & NSEventModifierFlagCommand)) return event;
-            return [strong->_input handleEvent:event] ? nil : event;
+        const BOOL captured = strong->_input.isMouseCaptured;
+        if (captured && event.type == NSEventTypeKeyDown && event.keyCode == 53) {
+            [strong releaseKeyboardMouse];
+            return nil;
         }
-        if (event.type != NSEventTypeKeyDown) return event;
-        NSEventModifierFlags mods = event.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagControl | NSEventModifierFlagOption);
-        if (mods != 0) return event;
-
-        NSInteger targetMode = -1;
-        BOOL toggleOled = NO;
-        BOOL toggleSmaa = NO;
-        BOOL toggleHud = NO;
+        NSInteger key = -1;
         switch (event.keyCode) {
-            case 18: case 83: targetMode = LVUpscaleModeNative; break;  // 1
-            case 19: case 84: targetMode = LVUpscaleModeUltraM4; break; // 2
-            case 20: case 85: toggleOled = YES; break;                  // 3
-            case 21: case 86: toggleSmaa = YES; break;                  // 4
-            case 29: case 82: toggleHud = YES; break;                   // 0
+            case 29: case 82: key = 0; break;
+            case 18: case 83: key = 1; break;
+            case 19: case 84: key = 2; break;
+            case 20: case 85: key = 3; break;
+            case 21: case 86: key = 4; break;
+            case 23: case 87: key = 5; break;
             default: break;
         }
-        if (targetMode >= 0) {
-            if (!event.isARepeat) [strong selectMode:targetMode showHUD:YES];
+        if (key >= 0 && event.type == NSEventTypeKeyUp && (videoKeysHeld & (1u << key))) {
+            videoKeysHeld &= ~(1u << key);
             return nil;
         }
-        if (toggleOled) {
-            if (!event.isARepeat) [strong setOled:!strong->_screen.oledColors showHUD:YES];
+        if (event.modifierFlags & NSEventModifierFlagCommand) return event;
+        const NSEventModifierFlags mods = event.modifierFlags & (NSEventModifierFlagControl | NSEventModifierFlagOption);
+        if (key >= 0 && event.type == NSEventTypeKeyDown && !mods &&
+            (!captured || strong->_bindings.videoShortcutsWhileCaptured)) {
+            videoKeysHeld |= 1u << key;
+            if (!event.isARepeat) {
+                switch (key) {
+                    case 0: [strong toggleStatsHUD:nil]; break;
+                    case 1: [strong selectMode:LVUpscaleModeNative showHUD:YES]; break;
+                    case 2: [strong selectMode:LVUpscaleModeUltraM4 showHUD:YES]; break;
+                    case 3: [strong toggleOLED:nil]; break;
+                    case 4: [strong toggleSMAA:nil]; break;
+                    case 5: [strong->_window toggleFullScreen:nil]; break;
+                }
+            }
             return nil;
         }
-        if (toggleSmaa) {
-            if (!event.isARepeat) [strong setSmaa:!strong->_screen.smaaEnabled showHUD:YES];
-            return nil;
-        }
-        if (toggleHud) {
-            if (!event.isARepeat) [strong setStatsHudVisible:!strong->_statsHudVisible showHUD:YES];
-            return nil;
-        }
-        return event;
+        return captured && [strong->_input handleEvent:event] ? nil : event;
     }];
 
     _lastMouseMove = CACurrentMediaTime();
@@ -1023,6 +1029,7 @@ enum {
 
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
     if (item.action == @selector(pressHome:)) return self.usbHomeAvailable && !_bindingEditor;
+    if (item.action == @selector(testControllerRumble:)) return ((GCController *)item.representedObject).haptics != nil;
     if (item.action == @selector(editBindings:)) return !_bindingEditor;
     if (item.action == @selector(returnSwitchControls:)) return _input.isGamepadForwarding || _input.isMouseCaptured;
     if (item == _keyboardMouseItem || item == _gamepadsItem) return self.usbInputAvailable && !_bindingEditor;
@@ -1507,6 +1514,10 @@ static void appendVideoPacket(NSMutableData *target, uint8_t kind, uint64_t pts,
                 if (usb && bytes.length == sizeof(rumble)) {
                     [bytes getBytes:&rumble length:sizeof(rumble)];
                     if (lvInputRumbleValid(&rumble)) {
+                        if (metrics) fprintf(metrics, "rumble\t%lu\t%.6f\t%u/%u\t%u/%u\t%u/%u\t%u/%u\n",
+                            (unsigned long)gen, arrival, rumble.pads[0].low, rumble.pads[0].high,
+                            rumble.pads[1].low, rumble.pads[1].high, rumble.pads[2].low, rumble.pads[2].high,
+                            rumble.pads[3].low, rumble.pads[3].high);
                         dispatch_async(dispatch_get_main_queue(), ^{
                             if (active() && self.usbInputAvailable && [self inputForeground] &&
                                 CACurrentMediaTime() - arrival < 0.14) {

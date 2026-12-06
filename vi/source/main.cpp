@@ -2,6 +2,7 @@
 #include <switch/nvidia/graphic_buffer.h>
 #include <cstdio>
 #include "bridge.h"
+#include "hid_rumble.hpp"
 #include "nvmap.hpp"
 #include "parcel.hpp"
 #include "shared_ui.hpp"
@@ -851,6 +852,9 @@ void Observe() {
     if (R_SUCCEEDED(os::CreateThread(&log_thread, LogThread, nullptr, log_stack, sizeof(log_stack), LoggerPriority))) {
         os::StartThread(&log_thread);
     }
+
+    const Result hid_rumble = StartHidRumble();
+    Log("input_hid_rumble result=%08x\n", hid_rumble.GetValue());
 
     if (R_SUCCEEDED(rc_u) || R_SUCCEEDED(rc_s) || R_SUCCEEDED(rc_m) || R_SUCCEEDED(rc_d)) {
         manager.LoopProcess();

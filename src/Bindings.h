@@ -43,6 +43,7 @@ BOOL LVIsMouseInput(NSInteger inputCode);
 @interface LVBindings : NSObject <NSCopying>
 @property(nonatomic) NSInteger mouseSensitivityPercent;
 @property(nonatomic) BOOL invertMouseY;
+@property(nonatomic) BOOL videoShortcutsWhileCaptured;
 
 + (instancetype)restore;
 + (instancetype)preset:(LVControlPreset)preset;

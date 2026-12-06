@@ -229,6 +229,7 @@ static void assignGamepadBinding(int16_t *bindings, NSInteger count, NSInteger t
     if ((self = [super init])) {
         _mouseSensitivityPercent = 100;
         _invertMouseY = NO;
+        _videoShortcutsWhileCaptured = YES;
         [self applyPreset:LVControlPresetShooter];
         for (NSInteger i = 0; i < LVControlButtonCount; ++i) _gamepad[i] = (int16_t)i;
         _gamepad[LVControlA] = 1; _gamepad[LVControlB] = 0;
@@ -325,6 +326,9 @@ static void assignGamepadBinding(int16_t *bindings, NSInteger count, NSInteger t
     NSNumber *invY = saved[@"invertMouseY"];
     if ([invY isKindOfClass:NSNumber.class]) bindings.invertMouseY = invY.boolValue;
 
+    NSNumber *shortcuts = saved[@"videoShortcutsWhileCaptured"];
+    if ([shortcuts isKindOfClass:NSNumber.class]) bindings.videoShortcutsWhileCaptured = shortcuts.boolValue;
+
     NSArray *inputs = saved[@"inputs"];
     if ([inputs isKindOfClass:NSArray.class] && inputs.count == LVControlCount) {
         for (NSInteger c = 0; c < LVControlCount; ++c) {
@@ -368,6 +372,7 @@ static void assignGamepadBinding(int16_t *bindings, NSInteger count, NSInteger t
         @"gamepad": gamepad,
         @"mouseSensitivityPercent": @(self.mouseSensitivityPercent),
         @"invertMouseY": @(self.invertMouseY),
+        @"videoShortcutsWhileCaptured": @(self.videoShortcutsWhileCaptured),
     } forKey:LVBindingsV2Key];
 }
 
@@ -377,6 +382,7 @@ static void assignGamepadBinding(int16_t *bindings, NSInteger count, NSInteger t
     memcpy(copy->_gamepad, _gamepad, sizeof(_gamepad));
     copy->_mouseSensitivityPercent = _mouseSensitivityPercent;
     copy->_invertMouseY = _invertMouseY;
+    copy->_videoShortcutsWhileCaptured = _videoShortcutsWhileCaptured;
     return copy;
 }
 

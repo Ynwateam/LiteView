@@ -276,6 +276,7 @@ static NSColor *badgeColorForControl(LVControl c) {
     NSSlider *_sensSlider;
     NSTextField *_sensValueLabel;
     NSButton *_invertYCheck;
+    NSButton *_videoShortcutCheck;
 
     // Gamepad preview card
     NSView *_gamepadHeader;
@@ -436,6 +437,11 @@ static NSColor *badgeColorForControl(LVControl c) {
     _invertYCheck.state = _draft.invertMouseY ? NSControlStateValueOn : NSControlStateValueOff;
     [_mouseStrip addSubview:_invertYCheck];
 
+    _videoShortcutCheck = [NSButton checkboxWithTitle:@"Клавиши 0–5 для видео" target:self action:@selector(videoShortcutsChanged:)];
+    _videoShortcutCheck.translatesAutoresizingMaskIntoConstraints = NO;
+    _videoShortcutCheck.toolTip = @"При захвате клавиатуры 0–5 управляют режимами LiteView. Отключите, чтобы передавать эти клавиши в игру.";
+    [_mouseStrip addSubview:_videoShortcutCheck];
+
     NSTextField *colHdr = [NSTextField labelWithString:@"Основная   ·   Доп.   ·   3-я клавиша"];
     colHdr.translatesAutoresizingMaskIntoConstraints = NO;
     colHdr.font = [NSFont systemFontOfSize:11 weight:NSFontWeightMedium];
@@ -453,6 +459,9 @@ static NSColor *badgeColorForControl(LVControl c) {
         [_sensValueLabel.widthAnchor constraintEqualToConstant:44],
         [_invertYCheck.leadingAnchor constraintEqualToAnchor:_sensValueLabel.trailingAnchor constant:14],
         [_invertYCheck.centerYAnchor constraintEqualToAnchor:_mouseStrip.centerYAnchor],
+        [_videoShortcutCheck.leadingAnchor constraintEqualToAnchor:_invertYCheck.trailingAnchor constant:14],
+        [_videoShortcutCheck.centerYAnchor constraintEqualToAnchor:_mouseStrip.centerYAnchor],
+        [colHdr.leadingAnchor constraintGreaterThanOrEqualToAnchor:_videoShortcutCheck.trailingAnchor constant:8],
         [colHdr.trailingAnchor constraintEqualToAnchor:_mouseStrip.trailingAnchor constant:-14],
         [colHdr.centerYAnchor constraintEqualToAnchor:_mouseStrip.centerYAnchor],
     ]];
@@ -849,6 +858,7 @@ static NSColor *badgeColorForControl(LVControl c) {
 
 - (void)refreshValues {
     _devicePill.stringValue = [self deviceSummaryText];
+    _videoShortcutCheck.state = _draft.videoShortcutsWhileCaptured ? NSControlStateValueOn : NSControlStateValueOff;
     _sensSlider.integerValue = _draft.mouseSensitivityPercent;
     _sensValueLabel.stringValue = [NSString stringWithFormat:@"%ld%%", (long)_draft.mouseSensitivityPercent];
     _invertYCheck.state = _draft.invertMouseY ? NSControlStateValueOn : NSControlStateValueOff;
@@ -967,6 +977,10 @@ static NSColor *badgeColorForControl(LVControl c) {
     _draft.invertMouseY = (sender.state == NSControlStateValueOn);
 }
 
+- (void)videoShortcutsChanged:(NSButton *)sender {
+    _draft.videoShortcutsWhileCaptured = (sender.state == NSControlStateValueOn);
+}
+
 - (void)resetCurrentTab:(id)sender {
     (void)sender;
     [self stopListening];
@@ -975,6 +989,7 @@ static NSColor *badgeColorForControl(LVControl c) {
         [_draft applyPreset:LVControlPresetShooter];
         _draft.mouseSensitivityPercent = 100;
         _draft.invertMouseY = NO;
+        _draft.videoShortcutsWhileCaptured = YES;
         _statusLabel.stringValue = @"Раскладка клавиатуры и мыши сброшена к стандартной";
     } else {
         for (NSInteger i = 0; i < LVControlButtonCount; ++i)

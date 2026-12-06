@@ -245,13 +245,16 @@ static libusb_device_handle *openInterface(libusb_context *ctx,int *number,uint8
 }
 
 static os_unfair_lock g_inputWakeLock = OS_UNFAIR_LOCK_INIT;
-static dispatch_semaphore_t g_inputWake = nil;
+static libusb_context *g_inputContext;
+static bool g_inputWoken;
 
 void LVWakeUSBInput(void) {
     os_unfair_lock_lock(&g_inputWakeLock);
-    dispatch_semaphore_t wake = g_inputWake;
+    if (g_inputContext && !g_inputWoken) {
+        g_inputWoken = true;
+        libusb_interrupt_event_handler(g_inputContext);
+    }
     os_unfair_lock_unlock(&g_inputWakeLock);
-    if (wake) dispatch_semaphore_signal(wake);
 }
 
 static BOOL matchUSBDescriptor(libusb_device *dev, struct libusb_device_descriptor *devDesc) {
@@ -287,50 +290,71 @@ BOOL LVUSBHasDevice(void) {
     return found;
 }
 
-static void sendInput(libusb_device_handle *handle, uint8_t endpoint, atomic_bool *stop,
-                      dispatch_semaphore_t wake, BOOL home, LVInputReport (^input)(void),
-                      LVInputMotion (^motion)(void)) {
-    LVInputReport lastSent = lvInputNeutral();
-    LVInputMotion lastMotion = lvInputMotionNeutral();
-    CFTimeInterval nextHeartbeat = 0, motionHeartbeat = 0;
-    do { @autoreleasepool {
-        if (atomic_load(stop)) break;
-        LVInputReport report = input();
-        if (!home)
-            for (unsigned i = 0; i < LVInputSlots; ++i) report.pads[i].buttons &= LVInputLegacyButtonMask;
-        CFTimeInterval now = CACurrentMediaTime();
-        BOOL changed = memcmp(&lastSent, &report, sizeof(report)) != 0;
-        BOOL heartbeat = (report.active != 0) && (now >= nextHeartbeat);
-        if (changed || heartbeat) {
-            int sent = 0;
-            int rc = libusb_bulk_transfer(handle, endpoint, (unsigned char *)&report, sizeof(report), &sent, 25);
-            if (rc == LIBUSB_ERROR_NO_DEVICE) return;
-            if (!rc && sent == sizeof(report)) {
-                lastSent = report;
-                nextHeartbeat = now + 0.25;
-            }
-        }
-        if (motion) {
-            LVInputMotion state = motion();
-            const BOOL enabled = state.motion_mask || state.rumble_mask;
-            if (memcmp(&lastMotion, &state, sizeof(state)) || (enabled && now >= motionHeartbeat)) {
-                int sent = 0;
-                int rc = libusb_bulk_transfer(handle, endpoint, (unsigned char *)&state, sizeof(state), &sent, 25);
-                if (rc == LIBUSB_ERROR_NO_DEVICE) return;
-                if (!rc && sent == sizeof(state)) {
-                    lastMotion = state;
-                    motionHeartbeat = now + 0.25;
-                }
-            }
-        }
-    }} while (!atomic_load(stop) &&
-              (dispatch_semaphore_wait(wake, dispatch_time(DISPATCH_TIME_NOW, 8 * NSEC_PER_MSEC)) == 0 ||
-               !atomic_load(stop)));
-    if (lastSent.active != 0) {
-        LVInputReport neutral = lvInputNeutral();
-        int sent;
-        libusb_bulk_transfer(handle, endpoint, (unsigned char *)&neutral, sizeof(neutral), &sent, 25);
+// Receive callbacks and input completions run on the same USB event thread.
+// A single transfer keeps the OUT endpoint ordered and bounds pending input.
+typedef struct {
+    struct libusb_transfer *transfer;
+    LVInputReport buttons, sentButtons;
+    LVInputMotion motion, sentMotion;
+    uint8_t bytes[sizeof(LVInputReport)];
+    bool inFlight, sendingMotion, buttonsPending, motionPending;
+    CFTimeInterval nextPoll, nextMotion, buttonsHeartbeat, motionHeartbeat;
+} LVUSBInput;
+
+static void LIBUSB_CALL onUSBInput(struct libusb_transfer *t) {
+    LVUSBInput *out = t->user_data;
+    out->inFlight = false;
+    if (t->status != LIBUSB_TRANSFER_COMPLETED || t->actual_length != sizeof(out->bytes)) return;
+    const CFTimeInterval refresh = CACurrentMediaTime() + 0.25;
+    if (out->sendingMotion) {
+        memcpy(&out->sentMotion, out->bytes, sizeof(out->sentMotion));
+        out->motionHeartbeat = refresh;
+    } else {
+        memcpy(&out->sentButtons, out->bytes, sizeof(out->sentButtons));
+        out->buttonsHeartbeat = refresh;
     }
+}
+
+static void submitInput(LVUSBInput *out) {
+    if (out->inFlight) return;
+    if (out->buttonsPending) {
+        out->buttonsPending = false;
+        out->sendingMotion = false;
+        memcpy(out->bytes, &out->buttons, sizeof(out->bytes));
+    } else if (out->motionPending) {
+        out->motionPending = false;
+        out->sendingMotion = true;
+        memcpy(out->bytes, &out->motion, sizeof(out->bytes));
+    } else return;
+    out->inFlight = libusb_submit_transfer(out->transfer) == 0;
+}
+
+static void pumpInput(LVUSBInput *out, BOOL home, LVInputReport (^input)(void), LVInputMotion (^motion)(void)) {
+    if (out->inFlight) return;
+    const CFTimeInterval now = CACurrentMediaTime();
+    if (!out->buttonsPending && !out->motionPending && now >= out->nextPoll) {
+        out->nextPoll = now + 0.008;
+        os_unfair_lock_lock(&g_inputWakeLock);
+        g_inputWoken = false;
+        os_unfair_lock_unlock(&g_inputWakeLock);
+        out->buttons = input();
+        if (!home) {
+            for (unsigned i = 0; i < LVInputSlots; ++i) out->buttons.pads[i].buttons &= LVInputLegacyButtonMask;
+        }
+        out->buttonsPending = memcmp(&out->sentButtons, &out->buttons, sizeof(out->buttons)) ||
+                              (out->buttons.active && now >= out->buttonsHeartbeat);
+        if (motion) {
+            out->motion = motion();
+            const bool flagsChanged = out->sentMotion.motion_mask != out->motion.motion_mask ||
+                                      out->sentMotion.rumble_mask != out->motion.rumble_mask;
+            if (flagsChanged || now >= out->nextMotion) {
+                out->nextMotion = now + 0.015;
+                out->motionPending = memcmp(&out->sentMotion, &out->motion, sizeof(out->motion)) ||
+                    ((out->motion.motion_mask || out->motion.rumble_mask) && now >= out->motionHeartbeat);
+            }
+        }
+    }
+    submitInput(out);
 }
 
 enum { LVUSBTransferCount = 4, LVUSBTransferBytes = 256 * 1024 };
@@ -399,20 +423,16 @@ NSString *LVReadUSB(LVActive active,LVPacket receive,void (^status)(NSString *, 
         NSString *msg = epOut
             ? [NSString stringWithFormat:@"%s подключён · видео и управление", spdName]
             : [NSString stringWithFormat:@"%s подключён · ожидание кадров", spdName];
-        status(msg, epOut != 0, home, advanced);
-        dispatch_group_t inputGroup = nil;
-        dispatch_semaphore_t inputWake = nil;
-        __block atomic_bool inputStop = false;
-        if (epOut && input) {
-            inputGroup = dispatch_group_create();
-            inputWake = dispatch_semaphore_create(0);
+        LVUSBInput out = {.sentButtons = lvInputNeutral(), .sentMotion = lvInputMotionNeutral()};
+        if (epOut && input) out.transfer = libusb_alloc_transfer(0);
+        if (out.transfer) {
+            libusb_fill_bulk_transfer(out.transfer, h, epOut, out.bytes, sizeof(out.bytes), onUSBInput, &out, 25);
             os_unfair_lock_lock(&g_inputWakeLock);
-            g_inputWake = inputWake;
+            g_inputWoken = false;
+            g_inputContext = ctx;
             os_unfair_lock_unlock(&g_inputWakeLock);
-            dispatch_group_async(inputGroup, dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
-                sendInput(h, epOut, &inputStop, inputWake, home, input, advanced ? motion : nil);
-            });
         }
+        status(msg, out.transfer != NULL, home && out.transfer, advanced && out.transfer);
 
         LVUSBRxCtx rxCtx = {
             .parser = [LVParser new],
@@ -439,39 +459,53 @@ NSString *LVReadUSB(LVActive active,LVPacket receive,void (^status)(NSString *, 
             }
         }
         while (active() && !rxCtx.stopping && rxCtx.inFlight > 0) {
-            struct timeval tv = {0, 20000};
+            if (out.transfer) pumpInput(&out, home, input, advanced ? motion : nil);
+            struct timeval tv = {0, out.transfer ? 8000 : 20000};
             int eh = libusb_handle_events_timeout_completed(ctx, &tv, NULL);
             if (eh && eh != LIBUSB_ERROR_INTERRUPTED) {
                 rxCtx.errorText = [NSString stringWithFormat:@"USB · %s", libusb_error_name(eh)];
                 break;
             }
         }
+        os_unfair_lock_lock(&g_inputWakeLock);
+        if (g_inputContext == ctx) g_inputContext = NULL;
+        os_unfair_lock_unlock(&g_inputWakeLock);
         rxCtx.stopping = YES;
         for (int i = 0; i < LVUSBTransferCount; i++) {
             if (xfers[i]) libusb_cancel_transfer(xfers[i]);
         }
-        CFTimeInterval drainDeadline = CACurrentMediaTime() + 0.5;
-        while (rxCtx.inFlight > 0 && CACurrentMediaTime() < drainDeadline) {
+        // If the device is still connected, release any buttons before closing.
+        if (out.transfer && (out.sentButtons.active || out.inFlight)) {
+            const CFTimeInterval deadline = CACurrentMediaTime() + 0.05;
+            while (out.inFlight && CACurrentMediaTime() < deadline) {
+                struct timeval tv = {0, 4000};
+                libusb_handle_events_timeout_completed(ctx, &tv, NULL);
+            }
+            if (!out.inFlight && out.sentButtons.active) {
+                out.buttons = lvInputNeutral();
+                out.buttonsPending = true;
+                submitInput(&out);
+                while (out.inFlight && CACurrentMediaTime() < deadline) {
+                    struct timeval tv = {0, 4000};
+                    libusb_handle_events_timeout_completed(ctx, &tv, NULL);
+                }
+            }
+            if (out.inFlight) libusb_cancel_transfer(out.transfer);
+        }
+        // libusb may deliver a cancellation callback after the transfer timeout.
+        // These transfers still reference this stack until every callback arrives.
+        while (rxCtx.inFlight || out.inFlight) {
             struct timeval tv = {0, 20000};
             libusb_handle_events_timeout_completed(ctx, &tv, NULL);
         }
-        if (rxCtx.inFlight == 0) {
-            for (int i = 0; i < LVUSBTransferCount; i++) {
-                if (xfers[i]) libusb_free_transfer(xfers[i]);
-                free(bufs[i]);
-            }
+        for (int i = 0; i < LVUSBTransferCount; i++) {
+            if (xfers[i]) libusb_free_transfer(xfers[i]);
+            free(bufs[i]);
         }
+        if (out.transfer) libusb_free_transfer(out.transfer);
         if (rxCtx.formatError) failure = @"Ошибка формата потока LV01";
         else if (rxCtx.errorText) failure = rxCtx.errorText;
 
-        if (inputGroup) {
-            atomic_store(&inputStop, true);
-            dispatch_semaphore_signal(inputWake);
-            dispatch_group_wait(inputGroup, DISPATCH_TIME_FOREVER);
-            os_unfair_lock_lock(&g_inputWakeLock);
-            if (g_inputWake == inputWake) g_inputWake = nil;
-            os_unfair_lock_unlock(&g_inputWakeLock);
-        }
         libusb_release_interface(h,number); libusb_close(h);
     }
     libusb_exit(ctx); return failure;

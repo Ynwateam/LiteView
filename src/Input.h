@@ -2,6 +2,8 @@
 #import "Bindings.h"
 #include "../shared/InputReport.h"
 
+@class GCController;
+
 @interface LVInput : NSObject
 @property(nonatomic, readonly, getter=isMouseCaptured) BOOL mouseCaptured;
 @property(nonatomic, getter=isGamepadForwarding) BOOL gamepadForwarding;
@@ -15,6 +17,7 @@
 - (LVInputReport)report;
 - (LVInputMotion)motionReport;
 - (void)playRumble:(LVInputRumble)report;
+- (void)testRumble:(GCController *)controller;
 - (void)setBindings:(LVBindings *)bindings;
 - (void)setMouseSensitivity:(double)sensitivity;
 - (void)setInvertMouseY:(BOOL)invert;

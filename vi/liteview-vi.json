@@ -27,11 +27,14 @@
     "nvdrv:s",
     "fsp-srv",
     "pm:dmnt",
+    "pm:info",
+    "hid",
     "set:sys",
     "set",
     "fatal:u"
   ],
   "service_host": [
+    "hid",
     "vi:u",
     "vi:s",
     "vi:m",

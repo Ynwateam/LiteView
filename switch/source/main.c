@@ -1252,10 +1252,10 @@ static Result vi_frame_offer(const LvViFrame *frame) {
     return 0;
 }
 
-static bool vi_frame_receive(LvViFrame *frame, bool *ovl_ready) {
+static bool vi_frame_receive(LvViFrame *frame, bool *ovl_ready, bool applet) {
     mutexLock(&g_vi_lock);
     Result rc = 0;
-    while (!g_vi.has_new && !g_vi_ovl.has_new && R_SUCCEEDED(rc)) {
+    while (!g_vi.has_new && !(applet && g_vi_ovl.has_new) && R_SUCCEEDED(rc)) {
         rc = condvarWaitTimeout(&g_vi_wake, &g_vi_lock, 18000000ULL);
     }
     bool received = g_vi.has_new;
@@ -1263,7 +1263,7 @@ static bool vi_frame_receive(LvViFrame *frame, bool *ovl_ready) {
         *frame = g_vi.latest;
         g_vi.has_new = false;
     }
-    if (ovl_ready) *ovl_ready = g_vi_ovl.has_new;
+    if (ovl_ready) *ovl_ready = applet && g_vi_ovl.has_new;
     mutexUnlock(&g_vi_lock);
     return received;
 }
@@ -1387,6 +1387,20 @@ static bool vi_shared_slot_current(const LvViFrame *request) {
     return current;
 }
 
+static Result vi_wait_producer_fences(const LvViFrame *frame, u64 *elapsed_us) {
+    const u64 start = armGetSystemTick();
+    // A late game's frame must not block capture of the next presented buffer.
+    const s32 budget_us = frame->frame.reserved & LV_FRAME_FLAG_APPLET ? 50000 : 16000;
+    for (u32 i = 0; i < frame->fence_count; ++i) {
+        NvFence fence = {.id = frame->fences[i].id, .value = frame->fences[i].value};
+        s32 remaining = budget_us - (s32)(armTicksToNs(armGetSystemTick() - start) / 1000);
+        Result rc = nvFenceWait(&fence, remaining > 0 ? remaining : 0);
+        *elapsed_us = armTicksToNs(armGetSystemTick() - start) / 1000;
+        if (R_FAILED(rc)) return rc;
+    }
+    return 0;
+}
+
 static Result vi_take_pixels(LvGamePipe *pipe, const LvViFrame *request, const LvCaptureSurface *surface,
                              int slot, PipeDiagStage *stage, u64 *fence_us, u64 *elapsed_us) {
     *stage = PipeDiagRegistry;
@@ -1396,21 +1410,13 @@ static Result vi_take_pixels(LvGamePipe *pipe, const LvViFrame *request, const L
     }
 
     *stage = PipeDiagFence;
-    Result rc = 0;
-    u64 start = armGetSystemTick();
-    for (u32 i = 0; i < request->fence_count; ++i) {
-        NvFence fence = { .id = request->fences[i].id, .value = request->fences[i].value };
-        s32 remaining_us = 50000 - (s32)(armTicksToNs(armGetSystemTick() - start) / 1000);
-        if (remaining_us < 0) remaining_us = 0;
-        rc = nvFenceWait(&fence, remaining_us);
-        *fence_us = armTicksToNs(armGetSystemTick() - start) / 1000;
-        if (R_FAILED(rc)) return rc;
-    }
+    Result rc = vi_wait_producer_fences(request, fence_us);
+    if (R_FAILED(rc)) return rc;
 
     *stage = PipeDiagCopy;
     const bool shared_ui = (request->frame.reserved & LV_FRAME_FLAG_SHARED_UI) != 0;
     if (shared_ui && !vi_shared_slot_current(request)) return KERNELRESULT(TimedOut);
-    start = armGetSystemTick();
+    const u64 start = armGetSystemTick();
     const u64 address = request->allocation_address + request->frame.offset;
     if (pipe->debug.started) {
         rc = lv_game_debug_read(&pipe->debug, address, surface->span, pipe->capture_memory[slot]);
@@ -1448,13 +1454,18 @@ static bool vi_overlay_build_vic(const LvGamePipe *pipe, LvVicOverlay *out) {
     return true;
 }
 
-static bool vi_overlay_refresh(LvGamePipe *pipe) {
+static bool vi_overlay_refresh(LvGamePipe *pipe, bool applet) {
     if (!pipe || !pipe->vic_open) return false;
 
+    static u64 last_game_overlay = 0;
+    const u64 now = armGetSystemTick();
     LvViFrame ovl = {0};
     bool has_new = false;
     mutexLock(&g_vi_lock);
-    if (g_vi_ovl.has_new) {
+    const bool clear = g_vi_ovl.latest.frame.reserved & LV_FRAME_FLAG_OVERLAY_CLEAR;
+    const bool due = applet || clear || !last_game_overlay ||
+                     armTicksToNs(now - last_game_overlay) >= 50000000ULL;
+    if (g_vi_ovl.has_new && due) {
         ovl = g_vi_ovl.latest;
         g_vi_ovl.has_new = false;
         has_new = true;
@@ -1463,6 +1474,7 @@ static bool vi_overlay_refresh(LvGamePipe *pipe) {
     if (!has_new) return false;
 
     const LvCapFrame *f = &ovl.frame;
+    last_game_overlay = applet || clear ? 0 : now;
     if (f->reserved & LV_FRAME_FLAG_OVERLAY_CLEAR) {
         mutexLock(&g_ovl_lock);
         const bool was_vis = g_ovl.visible;
@@ -1495,7 +1507,7 @@ static bool vi_overlay_refresh(LvGamePipe *pipe) {
 
     for (u32 i = 0; i < ovl.fence_count; ++i) {
         NvFence fence = {.id = ovl.fences[i].id, .value = ovl.fences[i].value};
-        if (R_FAILED(nvFenceWait(&fence, 50000))) return false;
+        if (R_FAILED(nvFenceWait(&fence, applet ? 50000 : 0))) return false;
     }
 
     mutexLock(&g_ovl_lock);
@@ -2216,10 +2228,11 @@ static void video_thread_fn(void *arg) {
                 goto capture_jpeg;
             }
 
-            const bool ovl_updated = vi_overlay_refresh(&g_vi_gpipe);
+            const bool applet = (vi.frame.reserved & LV_FRAME_FLAG_APPLET) != 0;
+            const bool ovl_updated = vi_overlay_refresh(&g_vi_gpipe, applet);
             bool ovl_pending = false;
             if (direct_mode) {
-                if (vi_frame_receive(&vi, &ovl_pending)) {
+                if (vi_frame_receive(&vi, &ovl_pending, applet)) {
                     frame = vi.frame;
                     u32 offer_w, offer_h;
                     vi_output_size(&cfg, &frame, &offer_w, &offer_h);
@@ -2233,15 +2246,12 @@ static void video_thread_fn(void *arg) {
                         pipe_diag(PipeDiagImport, imp_rc ? imp_rc : map_rc, 0, frame.nvmap_id, 0);
                         continue;
                     }
-                    u64 fstart = armGetSystemTick();
-                    for (u32 i = 0; i < vi.fence_count; ++i) {
-                        NvFence fence = {.id = vi.fences[i].id, .value = vi.fences[i].value};
-                        s32 rem = 50000 - (s32)(armTicksToNs(armGetSystemTick() - fstart) / 1000);
-                        if (rem < 0) rem = 0;
-                        grc = nvFenceWait(&fence, rem);
-                        if (R_FAILED(grc)) break;
+                    u64 fence_us = 0;
+                    grc = vi_wait_producer_fences(&vi, &fence_us);
+                    if (R_FAILED(grc)) {
+                        pipe_diag(PipeDiagFence, grc, fence_us, vi.fence_count, vi.fences[0].id);
+                        continue;
                     }
-                    if (R_FAILED(grc)) continue;
                     surface = vi_surface(&frame);
                     surface.offset = frame.offset;
                     if (frame.offset >= src_size || surface.span > src_size - frame.offset) {
@@ -2275,7 +2285,7 @@ static void video_thread_fn(void *arg) {
             }
 
             int slot = enc_started ? vi_encode_acquire_slot() : 0;
-            if (slot >= 0 && vi_frame_receive(&vi, &ovl_pending)) {
+            if (slot >= 0 && vi_frame_receive(&vi, &ovl_pending, applet)) {
                 frame = vi.frame;
                 u32 offer_w, offer_h;
                 vi_output_size(&cfg, &frame, &offer_w, &offer_h);
@@ -2318,9 +2328,9 @@ static void video_thread_fn(void *arg) {
                         }
                     }
                 }
-            } else if ((ovl_updated || ovl_pending) && has_last_slot) {
+            } else if (applet && (ovl_updated || ovl_pending) && has_last_slot) {
                 /* Re-composite the cached primary frame when an overlay updates on a static HOME Menu. */
-                if (ovl_pending) vi_overlay_refresh(&g_vi_gpipe);
+                if (ovl_pending) vi_overlay_refresh(&g_vi_gpipe, applet);
                 vi_encode_drain();
                 vi_last_copy = armGetSystemTick();
                 last_frame.pts_us = armTicksToNs(vi_last_copy) / 1000ULL;
@@ -3032,7 +3042,7 @@ int main(int argc, char *argv[]) {
     LVInputReceiver input_rx = {.endpoint = g_ep_out, .running = &g_running, .log = ipc_record, .rumble = enqueue_rumble};
     if (g_ep_out) {
         alignas(0x1000) static u8 input_stack[0x4000];
-        Result rc = threadCreate(&input_thread, lvInputReceive, &input_rx, input_stack, sizeof(input_stack), 0x30, 3);
+        Result rc = threadCreate(&input_thread, lvInputReceive, &input_rx, input_stack, sizeof(input_stack), 0x31, 3);
         if (R_SUCCEEDED(rc)) {
             rc = threadStart(&input_thread);
             input_started = R_SUCCEEDED(rc);

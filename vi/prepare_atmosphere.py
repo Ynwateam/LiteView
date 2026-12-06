@@ -16,6 +16,8 @@ for name in ("Makefile", "system_module.mk"):
 shutil.copytree(project / "source", module / "source", dirs_exist_ok=True)
 shutil.copyfile(project.parent / "capture/bridge.h", module / "source/bridge.h")
 shutil.copyfile(project / "liteview-vi.json", module / "liteview-vi.json")
+for name in ("InputReport.h", "RumbleBridge.h"):
+    shutil.copyfile(project.parent / "shared" / name, module / "source" / name)
 
 serialization = root / "libraries/libstratosphere/include/stratosphere/sf/impl/sf_impl_command_serialization.hpp"
 text = serialization.read_text()
@@ -138,6 +140,23 @@ if "lv_on_session_event" not in text:
                                                 request_type, 0, 0, 0);
                         }
 """ + failure)
+    sessions.write_text(text)
+
+if "lv_on_hid_forward" not in text:
+    anchor = "    Result ServerSession::ForwardRequest(const cmif::ServiceDispatchContext &ctx) const {"
+    reply = "            const auto response = hipcParseResponse(message_buffer);"
+    assert text.count(anchor) == text.count(reply) == 1
+    text = text.replace(anchor, """    extern "C" __attribute__((weak)) void lv_on_hid_forward(
+        const HipcParsedRequest &, const void *, size_t, const void *, size_t,
+        const HipcResponse &, void *, bool, u32);
+""" + anchor)
+    text = text.replace(reply, reply + """
+            if (lv_on_hid_forward) {
+                const auto &service = util::GetReference(m_forward_service);
+                lv_on_hid_forward(liteview_copy_request, m_saved_message.GetPointer(), m_saved_message.GetSize(),
+                                  m_pointer_buffer.GetPointer(), m_pointer_buffer.GetSize(), response,
+                                  message_buffer, serviceIsDomain(service.get()), service->object_id);
+            }""")
     sessions.write_text(text)
 
 # The observer consumes neither the software JPEG decoder nor its SDK headers.
