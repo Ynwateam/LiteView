@@ -1,4 +1,5 @@
 #import "Stream.h"
+#import "L10n.h"
 #import "H264.h"
 #import "AVCSoftware.h"
 #import <libusb.h>
@@ -421,8 +422,8 @@ NSString *LVReadUSB(LVActive active,LVPacket receive,void (^status)(NSString *, 
         const char *spdName = (spd == LIBUSB_SPEED_SUPER || spd == LIBUSB_SPEED_SUPER_PLUS) ? "USB 3.0"
                             : (spd == LIBUSB_SPEED_HIGH) ? "USB 2.0" : "USB";
         NSString *msg = epOut
-            ? [NSString stringWithFormat:@"%s подключён · видео и управление", spdName]
-            : [NSString stringWithFormat:@"%s подключён · ожидание кадров", spdName];
+            ? [NSString stringWithFormat:LVL(@"%s connected · video & input", @"%s подключён · видео и управление"), spdName]
+            : [NSString stringWithFormat:LVL(@"%s connected · waiting for frames", @"%s подключён · ожидание кадров"), spdName];
         LVUSBInput out = {.sentButtons = lvInputNeutral(), .sentMotion = lvInputMotionNeutral()};
         if (epOut && input) out.transfer = libusb_alloc_transfer(0);
         if (out.transfer) {
@@ -503,7 +504,7 @@ NSString *LVReadUSB(LVActive active,LVPacket receive,void (^status)(NSString *, 
             free(bufs[i]);
         }
         if (out.transfer) libusb_free_transfer(out.transfer);
-        if (rxCtx.formatError) failure = @"Ошибка формата потока LV01";
+        if (rxCtx.formatError) failure = LVL(@"LV01 stream format error", @"Ошибка формата потока LV01");
         else if (rxCtx.errorText) failure = rxCtx.errorText;
 
         libusb_release_interface(h,number); libusb_close(h);

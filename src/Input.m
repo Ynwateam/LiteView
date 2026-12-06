@@ -1,4 +1,5 @@
 #import "Input.h"
+#import "L10n.h"
 #import <Carbon/Carbon.h>
 #import <GameController/GameController.h>
 #import <CoreHaptics/CoreHaptics.h>
@@ -252,7 +253,7 @@ static BOOL controllerMotion(GCController *pad, BOOL enabled, LVRotationState *s
         [self stop];
         _engine = nil;
         if (!_reportedFailure) {
-            NSLog(@"LiteView rumble failed: %@ · %@", controller.vendorName, error.localizedDescription ?: @"нет доступного актуатора");
+            NSLog(@"LiteView rumble failed: %@ · %@", controller.vendorName, error.localizedDescription ?: LVL(@"no actuator available", @"нет доступного актуатора"));
             _reportedFailure = YES;
         }
     }

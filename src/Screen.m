@@ -1,4 +1,5 @@
 #import "Screen.h"
+#import "L10n.h"
 #import <QuartzCore/QuartzCore.h>
 #import <Metal/Metal.h>
 #import <MetalFX/MetalFX.h>
@@ -1271,7 +1272,7 @@ static NSString *const kLVMetalSource = @
 
 + (NSArray<NSString *> *)modeNames {
     return @[
-        @"Оригинал",
+        LVL(@"Original", @"Оригинал"),
         @"Ultra M4"
     ];
 }
@@ -1290,7 +1291,7 @@ static NSString *const kLVMetalSource = @
     NSString *base;
     switch (mode) {
         case LVUpscaleModeNative:
-            base = @"Исходное разрешение без улучшений";
+            base = LVL(@"Original resolution without upscaling", @"Исходное разрешение без улучшений");
             break;
         case LVUpscaleModeUltraM4:
         default:
@@ -1299,7 +1300,7 @@ static NSString *const kLVMetalSource = @
                 : @"16-bit + De-band + MetalFX Spatial + RCAS";
             break;
     }
-    if (oled) base = [base stringByAppendingString:@" · OLED Цвета"];
+    if (oled) base = [base stringByAppendingString:LVL(@" · OLED Colors", @" · OLED Цвета")];
     if (frameGen) base = [base stringByAppendingString:@" · FrameGen 2×"];
     return base;
 }
@@ -1381,7 +1382,7 @@ static NSString *const kLVMetalSource = @
             }
             [self ensureUltraTexturesWidth:kOutW height:kOutH];
         }
-        self.details = (_device && _psoPresent) ? @"Ожидание кадра" : @"Metal GPU недоступен";
+        self.details = (_device && _psoPresent) ? LVL(@"Waiting for frame", @"Ожидание кадра") : LVL(@"Metal GPU unavailable", @"Metal GPU недоступен");
     }
     return self;
 }
@@ -1646,11 +1647,11 @@ static NSString *const kLVMetalSource = @
                     ? [NSString stringWithFormat:@"%d×%d", inW, inH]
                     : [NSString stringWithFormat:@"%d×%d→%d×%d", inW, inH, outW, outH];
                 NSString *latPart = self->_times.count > 0
-                    ? [NSString stringWithFormat:@"Mac p50 %.1f / p95 %.1f мс", p50, p95]
-                    : @"Mac замер…";
+                    ? [NSString stringWithFormat:LVL(@"Mac p50 %.1f / p95 %.1f ms", @"Mac p50 %.1f / p95 %.1f мс"), p50, p95]
+                    : LVL(@"Mac measuring…", @"Mac замер…");
                 NSString *disp = self.displayInfo;
                 NSString *dispSuffix = disp.length ? [NSString stringWithFormat:@" · %@", disp] : @"";
-                self.details = [NSString stringWithFormat:@"Вход %d×%d → выход %d×%d · %@ · %.1f к/с · пропуск %lu · прогрев %.1f мс · %@%@",
+                self.details = [NSString stringWithFormat:LVL(@"In %d×%d → Out %d×%d · %@ · %.1f fps · drop %lu · warmup %.1f ms · %@%@", @"Вход %d×%d → выход %d×%d · %@ · %.1f к/с · пропуск %lu · прогрев %.1f мс · %@%@"),
                                 inW, inH, outW, outH, actual, fps, (unsigned long)self->_skipped, self->_warmupMs, latPart, dispSuffix];
             }
         }
@@ -1722,10 +1723,10 @@ static NSString *const kLVMetalSource = @
     id<MTLCommandBuffer> cb = [_commands commandBuffer];
     if (!cb) { [self drawFrame:frame drawable:nil]; return; }
 
-    NSString *actual = @"Линейный";
+    NSString *actual = LVL(@"Linear", @"Линейный");
     if (mode == LVUpscaleModeNative) {
         [self encodeConvert:raw toTex:currTex filterMode:0 oledColors:oled cleanChroma:NO commandBuffer:cb];
-        actual = [NSString stringWithFormat:@"Оригинал (%d×%d)", w, h];
+        actual = [NSString stringWithFormat:LVL(@"Original (%d×%d)", @"Оригинал (%d×%d)"), w, h];
     } else {
         if (![self ensureUltraTexturesWidth:targetW height:targetH]) {
             [self drawFrame:frame drawable:nil];
@@ -1799,7 +1800,7 @@ static NSString *const kLVMetalSource = @
             ? [NSString stringWithFormat:@"Ultra M4 (%@%@ + MetalFX %dp + RCAS)", bitsTag, smaaTag, targetH]
             : (w == targetW && h == targetH
                 ? [NSString stringWithFormat:@"Ultra M4 (16-bit%@ + 1080p 1:1 + RCAS)", smaaTag]
-                : [NSString stringWithFormat:@"Ultra M4 (16-bit%@ + линейный + RCAS)", smaaTag]);
+                : [NSString stringWithFormat:LVL(@"Ultra M4 (16-bit%@ + linear + RCAS)", @"Ultra M4 (16-bit%@ + линейный + RCAS)"), smaaTag]);
     }
     if (oled) actual = [actual stringByAppendingString:@" + OLED"];
     actual = [actual stringByAppendingString:@" + Veyra Edge-Aegis FG 2×"];
@@ -2236,7 +2237,7 @@ static LVColorParams colorParamsForBuffer(CVPixelBufferRef p, int h, BOOL oled, 
     CVPixelBufferRef pixels = (__bridge CVPixelBufferRef)frame.pixels;
     int w = (int)CVPixelBufferGetWidth(pixels);
     int h = (int)CVPixelBufferGetHeight(pixels);
-    NSString *actual = @"Линейный";
+    NSString *actual = LVL(@"Linear", @"Линейный");
 
     id<MTLCommandBuffer> cb = [_commands commandBuffer];
     if (!cb) return NO;
@@ -2250,7 +2251,7 @@ static LVColorParams colorParamsForBuffer(CVPixelBufferRef p, int h, BOOL oled, 
         if (!_nativeTex) return NO;
         [self encodeConvert:pixels toTex:_nativeTex filterMode:0 oledColors:oled cleanChroma:NO commandBuffer:cb];
         presentTex = _nativeTex;
-        actual = [NSString stringWithFormat:@"Оригинал (%d×%d)", w, h];
+        actual = [NSString stringWithFormat:LVL(@"Original (%d×%d)", @"Оригинал (%d×%d)"), w, h];
     } else {
         CGSize drawSize = _surface.drawableSize;
         int estDW = MAX(1, (int)llround(drawSize.width));
@@ -2337,7 +2338,7 @@ static LVColorParams colorParamsForBuffer(CVPixelBufferRef p, int h, BOOL oled, 
             ? [NSString stringWithFormat:@"Ultra M4 (%@%@ + MetalFX %dp + RCAS)", bitsTag, smaaTag, targetH]
             : (w == targetW && h == targetH
                 ? [NSString stringWithFormat:@"Ultra M4 (16-bit%@ + 1080p 1:1 + RCAS)", smaaTag]
-                : [NSString stringWithFormat:@"Ultra M4 (16-bit%@ + линейный + RCAS)", smaaTag]);
+                : [NSString stringWithFormat:LVL(@"Ultra M4 (16-bit%@ + linear + RCAS)", @"Ultra M4 (16-bit%@ + линейный + RCAS)"), smaaTag]);
     }
 
     if (oled) actual = [actual stringByAppendingString:@" + OLED"];
@@ -2436,11 +2437,11 @@ static LVColorParams colorParamsForBuffer(CVPixelBufferRef p, int h, BOOL oled, 
                     ? [NSString stringWithFormat:@"%d×%d", w, h]
                     : [NSString stringWithFormat:@"%d×%d→%d×%d", w, h, ow, oh];
                 NSString *latPart = self->_times.count > 0
-                    ? [NSString stringWithFormat:@"Mac p50 %.1f / p95 %.1f мс", p50, p95]
-                    : @"Mac замер…";
+                    ? [NSString stringWithFormat:LVL(@"Mac p50 %.1f / p95 %.1f ms", @"Mac p50 %.1f / p95 %.1f мс"), p50, p95]
+                    : LVL(@"Mac measuring…", @"Mac замер…");
                 NSString *disp = self.displayInfo;
                 NSString *dispSuffix = disp.length ? [NSString stringWithFormat:@" · %@", disp] : @"";
-                self.details = [NSString stringWithFormat:@"Вход %d×%d → выход %d×%d · %@ · %.1f к/с · пропуск %lu · прогрев %.1f мс · %@%@",
+                self.details = [NSString stringWithFormat:LVL(@"In %d×%d → Out %d×%d · %@ · %.1f fps · drop %lu · warmup %.1f ms · %@%@", @"Вход %d×%d → выход %d×%d · %@ · %.1f к/с · пропуск %lu · прогрев %.1f мс · %@%@"),
                                 w, h, ow, oh, actual, fps, (unsigned long)self->_skipped, self->_warmupMs, latPart, dispSuffix];
             }
         }

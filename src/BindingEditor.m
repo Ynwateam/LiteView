@@ -1,4 +1,5 @@
 #import "BindingEditor.h"
+#import "L10n.h"
 #import <Carbon/Carbon.h>
 #import <GameController/GameController.h>
 #import <QuartzCore/QuartzCore.h>
@@ -74,7 +75,7 @@ static NSColor *badgeColorForControl(LVControl c) {
         _clearBtn.bordered = NO;
         _clearBtn.font = [NSFont systemFontOfSize:12 weight:NSFontWeightBold];
         _clearBtn.contentTintColor = [NSColor colorWithWhite:1.0 alpha:0.65];
-        _clearBtn.toolTip = @"Очистить слот";
+        _clearBtn.toolTip = LVL(@"Clear slot", @"Очистить слот");
         [self addSubview:_clearBtn];
 
         [NSLayoutConstraint activateConstraints:@[
@@ -131,7 +132,7 @@ static NSColor *badgeColorForControl(LVControl c) {
 
 - (void)refreshAppearance {
     if (_listening) {
-        _title.stringValue = @"Нажми ввод…";
+        _title.stringValue = LVL(@"Press input…", @"Нажми ввод…");
         _title.textColor = [NSColor colorWithWhite:1.0 alpha:0.98];
         _clearBtn.hidden = YES;
         self.layer.backgroundColor = [NSColor colorWithSRGBRed:0.04 green:0.52 blue:1.0 alpha:0.32].CGColor;
@@ -153,7 +154,7 @@ static NSColor *badgeColorForControl(LVControl c) {
             self.layer.borderColor = [NSColor colorWithWhite:1.0 alpha:(_hovered ? 0.28 : 0.17)].CGColor;
         }
     } else {
-        _title.stringValue = _compact ? @"+" : @"+ Назначить";
+        _title.stringValue = _compact ? @"+" : LVL(@"+ Bind", @"+ Назначить");
         _title.textColor = [NSColor colorWithWhite:1.0 alpha:(_hovered ? 0.72 : 0.36)];
         _clearBtn.hidden = YES;
         self.layer.backgroundColor = [NSColor colorWithWhite:1.0 alpha:(_hovered ? 0.08 : 0.03)].CGColor;
@@ -316,7 +317,7 @@ static NSColor *badgeColorForControl(LVControl c) {
     _panel = [[NSPanel alloc] initWithContentRect:NSMakeRect(0, 0, 860, 620)
                                        styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskResizable
                                          backing:NSBackingStoreBuffered defer:NO];
-    _panel.title = @"Настройка управления";
+    _panel.title = LVL(@"Controls Settings", @"Настройка управления");
     _panel.minSize = NSMakeSize(760, 520);
     _panel.appearance = [NSAppearance appearanceNamed:NSAppearanceNameVibrantDark];
 
@@ -362,7 +363,7 @@ static NSColor *badgeColorForControl(LVControl c) {
 }
 
 - (void)buildHeaderIn:(NSView *)root {
-    NSTextField *title = [NSTextField labelWithString:@"Управление"];
+    NSTextField *title = [NSTextField labelWithString:LVL(@"Controls", @"Управление")];
     title.translatesAutoresizingMaskIntoConstraints = NO;
     title.font = [NSFont systemFontOfSize:20 weight:NSFontWeightBold];
     title.textColor = [NSColor colorWithWhite:1.0 alpha:0.96];
@@ -375,7 +376,7 @@ static NSColor *badgeColorForControl(LVControl c) {
     _devicePill.textColor = [NSColor colorWithWhite:1.0 alpha:0.62];
     [root addSubview:_devicePill];
 
-    _tabs = [NSSegmentedControl segmentedControlWithLabels:@[@"Клавиатура и мышь", @"Геймпад"]
+    _tabs = [NSSegmentedControl segmentedControlWithLabels:@[LVL(@"Keyboard & Mouse", @"Клавиатура и мышь"), LVL(@"Gamepad", @"Геймпад")]
                                               trackingMode:NSSegmentSwitchTrackingSelectOne
                                                     target:self action:@selector(changeTab:)];
     _tabs.translatesAutoresizingMaskIntoConstraints = NO;
@@ -384,10 +385,10 @@ static NSColor *badgeColorForControl(LVControl c) {
 
     _presetMenu = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:YES];
     _presetMenu.translatesAutoresizingMaskIntoConstraints = NO;
-    [_presetMenu addItemWithTitle:@"Пресет раскладки ▾"];
-    [_presetMenu addItemWithTitle:@"ПК и мышь (Enter / E → A, WASD)"];
+    [_presetMenu addItemWithTitle:LVL(@"Layout Preset ▾", @"Пресет раскладки ▾")];
+    [_presetMenu addItemWithTitle:LVL(@"PC & Mouse (Enter / E → A, WASD)", @"ПК и мышь (Enter / E → A, WASD)")];
     _presetMenu.lastItem.tag = LVControlPresetShooter;
-    [_presetMenu addItemWithTitle:@"Классика / Платформер (Enter / X → A, Стрелки)"];
+    [_presetMenu addItemWithTitle:LVL(@"Classic / Platformer (Enter / X → A, Arrows)", @"Классика / Платформер (Enter / X → A, Стрелки)")];
     _presetMenu.lastItem.tag = LVControlPresetClassic;
     _presetMenu.target = self;
     _presetMenu.action = @selector(applyPresetFromMenu:);
@@ -397,10 +398,10 @@ static NSColor *badgeColorForControl(LVControl c) {
 - (NSString *)deviceSummaryText {
     NSArray<GCController *> *pads = GCController.controllers;
     if (pads.count > 0) {
-        NSString *name = pads.firstObject.vendorName.length ? pads.firstObject.vendorName : @"Геймпад Mac";
-        return [NSString stringWithFormat:@"Клавиатура и мышь · %@", name];
+        NSString *name = pads.firstObject.vendorName.length ? pads.firstObject.vendorName : LVL(@"Mac Gamepad", @"Геймпад Mac");
+        return [NSString stringWithFormat:LVL(@"Keyboard & Mouse · %@", @"Клавиатура и мышь · %@"), name];
     }
-    return @"Клавиатура и мышь · геймпад не подключён";
+    return LVL(@"Keyboard & Mouse · no gamepad connected", @"Клавиатура и мышь · геймпад не подключён");
 }
 
 - (void)buildMouseStripIn:(NSView *)root {
@@ -414,7 +415,7 @@ static NSColor *badgeColorForControl(LVControl c) {
     _mouseStrip.layer.borderColor = [NSColor colorWithWhite:1.0 alpha:0.09].CGColor;
     [root addSubview:_mouseStrip];
 
-    NSTextField *lbl = [NSTextField labelWithString:@"Чувствительность мыши"];
+    NSTextField *lbl = [NSTextField labelWithString:LVL(@"Mouse Sensitivity", @"Чувствительность мыши")];
     lbl.translatesAutoresizingMaskIntoConstraints = NO;
     lbl.font = [NSFont systemFontOfSize:12.5 weight:NSFontWeightSemibold];
     lbl.textColor = [NSColor colorWithWhite:1.0 alpha:0.9];
@@ -432,17 +433,17 @@ static NSColor *badgeColorForControl(LVControl c) {
     _sensValueLabel.alignment = NSTextAlignmentRight;
     [_mouseStrip addSubview:_sensValueLabel];
 
-    _invertYCheck = [NSButton checkboxWithTitle:@"Инверсия Y" target:self action:@selector(invertYChanged:)];
+    _invertYCheck = [NSButton checkboxWithTitle:LVL(@"Invert Y", @"Инверсия Y") target:self action:@selector(invertYChanged:)];
     _invertYCheck.translatesAutoresizingMaskIntoConstraints = NO;
     _invertYCheck.state = _draft.invertMouseY ? NSControlStateValueOn : NSControlStateValueOff;
     [_mouseStrip addSubview:_invertYCheck];
 
-    _videoShortcutCheck = [NSButton checkboxWithTitle:@"Клавиши 0–5 для видео" target:self action:@selector(videoShortcutsChanged:)];
+    _videoShortcutCheck = [NSButton checkboxWithTitle:LVL(@"Keys 0–5 for video", @"Клавиши 0–5 для видео") target:self action:@selector(videoShortcutsChanged:)];
     _videoShortcutCheck.translatesAutoresizingMaskIntoConstraints = NO;
-    _videoShortcutCheck.toolTip = @"При захвате клавиатуры 0–5 управляют режимами LiteView. Отключите, чтобы передавать эти клавиши в игру.";
+    _videoShortcutCheck.toolTip = LVL(@"When keyboard is captured, 0–5 control LiteView video modes. Disable to pass those keys to the game.", @"При захвате клавиатуры 0–5 управляют режимами LiteView. Отключите, чтобы передавать эти клавиши в игру.");
     [_mouseStrip addSubview:_videoShortcutCheck];
 
-    NSTextField *colHdr = [NSTextField labelWithString:@"Основная   ·   Доп.   ·   3-я клавиша"];
+    NSTextField *colHdr = [NSTextField labelWithString:LVL(@"Primary   ·   Alt   ·   3rd Key", @"Основная   ·   Доп.   ·   3-я клавиша")];
     colHdr.translatesAutoresizingMaskIntoConstraints = NO;
     colHdr.font = [NSFont systemFontOfSize:11 weight:NSFontWeightMedium];
     colHdr.textColor = [NSColor colorWithWhite:1.0 alpha:0.48];
@@ -481,13 +482,13 @@ static NSColor *badgeColorForControl(LVControl c) {
     };
     [_gamepadHeader addSubview:_gamepadDiagram];
 
-    NSTextField *infoTitle = [NSTextField labelWithString:@"Схема Switch Pro"];
+    NSTextField *infoTitle = [NSTextField labelWithString:LVL(@"Switch Pro Layout", @"Схема Switch Pro")];
     infoTitle.translatesAutoresizingMaskIntoConstraints = NO;
     infoTitle.font = [NSFont systemFontOfSize:14 weight:NSFontWeightSemibold];
     infoTitle.textColor = [NSColor colorWithWhite:1.0 alpha:0.94];
     [_gamepadHeader addSubview:infoTitle];
 
-    _gamepadActiveLabel = [NSTextField wrappingLabelWithString:@"Нажми кнопку на схеме или в списке ниже, затем нажми кнопку на геймпаде Mac (или выбери из меню)."];
+    _gamepadActiveLabel = [NSTextField wrappingLabelWithString:LVL(@"Click a button on the diagram or list below, then press a button on your Mac gamepad (or pick from the menu).", @"Нажми кнопку на схеме или в списке ниже, затем нажми кнопку на геймпаде Mac (или выбери из меню).")];
     _gamepadActiveLabel.translatesAutoresizingMaskIntoConstraints = NO;
     _gamepadActiveLabel.font = [NSFont systemFontOfSize:12];
     _gamepadActiveLabel.textColor = [NSColor colorWithWhite:1.0 alpha:0.65];
@@ -531,26 +532,26 @@ static NSColor *badgeColorForControl(LVControl c) {
 }
 
 - (void)buildFooterIn:(NSView *)root {
-    NSButton *resetBtn = [NSButton buttonWithTitle:@"Сбросить пресет" target:self action:@selector(resetCurrentTab:)];
+    NSButton *resetBtn = [NSButton buttonWithTitle:LVL(@"Reset Preset", @"Сбросить пресет") target:self action:@selector(resetCurrentTab:)];
     resetBtn.translatesAutoresizingMaskIntoConstraints = NO;
     resetBtn.bezelStyle = NSBezelStyleRounded;
     resetBtn.tag = 1002;
     [root addSubview:resetBtn];
 
-    _statusLabel = [NSTextField labelWithString:@"Кликни по любому слоту и нажми клавишу, кнопку мыши или колесо"];
+    _statusLabel = [NSTextField labelWithString:LVL(@"Click any slot and press a key, mouse button, or scroll wheel", @"Кликни по любому слоту и нажми клавишу, кнопку мыши или колесо")];
     _statusLabel.translatesAutoresizingMaskIntoConstraints = NO;
     _statusLabel.font = [NSFont systemFontOfSize:11.5 weight:NSFontWeightMedium];
     _statusLabel.textColor = [NSColor colorWithWhite:1.0 alpha:0.64];
     _statusLabel.lineBreakMode = NSLineBreakByTruncatingTail;
     [root addSubview:_statusLabel];
 
-    _cancelBtn = [NSButton buttonWithTitle:@"Отмена" target:self action:@selector(cancel:)];
+    _cancelBtn = [NSButton buttonWithTitle:LVL(@"Cancel", @"Отмена") target:self action:@selector(cancel:)];
     _cancelBtn.translatesAutoresizingMaskIntoConstraints = NO;
     _cancelBtn.bezelStyle = NSBezelStyleRounded;
     _cancelBtn.keyEquivalent = @"\e";
     [root addSubview:_cancelBtn];
 
-    _saveBtn = [NSButton buttonWithTitle:@"Сохранить" target:self action:@selector(save:)];
+    _saveBtn = [NSButton buttonWithTitle:LVL(@"Save", @"Сохранить") target:self action:@selector(save:)];
     _saveBtn.translatesAutoresizingMaskIntoConstraints = NO;
     _saveBtn.bezelStyle = NSBezelStyleRounded;
     _saveBtn.keyEquivalent = @"\r";
@@ -758,11 +759,11 @@ static NSColor *badgeColorForControl(LVControl c) {
     static const LVControl sys[]     = { LVControlPlus, LVControlMinus, LVControlHome };
 
     const struct Section sections[] = {
-        {@"ОСНОВНЫЕ ДЕЙСТВИЯ (ABXY)", actions, 4},
-        {@"ДВИЖЕНИЕ И СТИКИ", stick, 6},
-        {@"БАМПЕРЫ И КУРКИ", triggers, 4},
-        {@"КРЕСТОВИНА", dpad, 4},
-        {@"СИСТЕМА", sys, 3},
+        {LVL(@"FACE BUTTONS (ABXY)", @"ОСНОВНЫЕ ДЕЙСТВИЯ (ABXY)"), actions, 4},
+        {LVL(@"MOVEMENT & STICKS", @"ДВИЖЕНИЕ И СТИКИ"), stick, 6},
+        {LVL(@"BUMPERS & TRIGGERS", @"БАМПЕРЫ И КУРКИ"), triggers, 4},
+        {LVL(@"D-PAD", @"КРЕСТОВИНА"), dpad, 4},
+        {LVL(@"SYSTEM", @"СИСТЕМА"), sys, 3},
     };
     for (unsigned s = 0; s < 5; ++s) {
         [self addSectionHeader:sections[s].title to:stack];
@@ -798,7 +799,7 @@ static NSColor *badgeColorForControl(LVControl c) {
     popup.tag = c;
     popup.target = self;
     popup.action = @selector(selectGamepadFromPopup:);
-    [popup addItemWithTitle:@"Не назначено"];
+    [popup addItemWithTitle:LVL(@"Unassigned", @"Не назначено")];
     popup.lastItem.tag = LVNoBinding;
     for (NSInteger i = 0; i < LVGamepadButtonCount(); ++i) {
         [popup addItemWithTitle:LVGamepadButtonName(i)];
@@ -806,7 +807,7 @@ static NSColor *badgeColorForControl(LVControl c) {
     }
     [row addSubview:popup];
 
-    NSButton *listen = [NSButton buttonWithTitle:@"Нажать на паде" target:self action:@selector(gamepadListenClicked:)];
+    NSButton *listen = [NSButton buttonWithTitle:LVL(@"Press on Pad", @"Нажать на паде") target:self action:@selector(gamepadListenClicked:)];
     listen.translatesAutoresizingMaskIntoConstraints = NO;
     listen.bezelStyle = NSBezelStyleRounded;
     listen.tag = c;
@@ -841,10 +842,10 @@ static NSColor *badgeColorForControl(LVControl c) {
     static const LVControl dpad[]     = { LVControlUp, LVControlDown, LVControlLeft, LVControlRight };
     static const LVControl sys[]      = { LVControlPlus, LVControlMinus, LVControlHome };
     const struct { NSString *title; const LVControl *items; NSUInteger count; } sections[] = {
-        {@"ДЕЙСТВИЯ (ABXY)", actions, 4},
-        {@"БАМПЕРЫ, КУРКИ И СТИКИ", triggers, 6},
-        {@"КРЕСТОВИНА", dpad, 4},
-        {@"СИСТЕМА", sys, 3},
+        {LVL(@"ACTIONS (ABXY)", @"ДЕЙСТВИЯ (ABXY)"), actions, 4},
+        {LVL(@"BUMPERS, TRIGGERS & STICKS", @"БАМПЕРЫ, КУРКИ И СТИКИ"), triggers, 6},
+        {LVL(@"D-PAD", @"КРЕСТОВИНА"), dpad, 4},
+        {LVL(@"SYSTEM", @"СИСТЕМА"), sys, 3},
     };
     for (unsigned s = 0; s < 4; ++s) {
         [self addSectionHeader:sections[s].title to:stack];
@@ -874,7 +875,7 @@ static NSColor *badgeColorForControl(LVControl c) {
         [popup selectItemWithTag:[_draft gamepadForControl:c]];
         NSButton *btn = _gamepadListenButtons[key];
         BOOL activeListen = (_listening && _gamepadTab && _listenControl == c);
-        btn.title = activeListen ? @"Жду кнопку…" : @"Нажать на паде";
+        btn.title = activeListen ? LVL(@"Waiting…", @"Жду кнопку…") : LVL(@"Press on Pad", @"Нажать на паде");
         NSView *row = _gamepadRowViews[key];
         if (activeListen) {
             row.layer.borderColor = [NSColor colorWithSRGBRed:0.25 green:0.75 blue:1.0 alpha:0.9].CGColor;
@@ -905,14 +906,14 @@ static NSColor *badgeColorForControl(LVControl c) {
     _listenSlot = slot;
     _cancelBtn.keyEquivalent = @"";
     _saveBtn.keyEquivalent = @"";
-    _statusLabel.stringValue = [NSString stringWithFormat:@"Назначение для «%@»: нажми клавишу, мышь (клик в слот = ЛКМ) или Esc", LVControlLabel(control)];
+    _statusLabel.stringValue = [NSString stringWithFormat:LVL(@"Binding \"%@\": press a key, mouse button (click slot = LMB), or Esc", @"Назначение для «%@»: нажми клавишу, мышь (клик в слот = ЛКМ) или Esc"), LVControlLabel(control)];
     [self refreshValues];
 }
 
 - (void)clearKeyboardSlot:(NSInteger)slot control:(LVControl)control {
     [self stopListening];
     [_draft clearInputSlot:slot forControl:control];
-    _statusLabel.stringValue = [NSString stringWithFormat:@"Слот %ld для «%@» очищен", (long)(slot + 1), LVControlLabel(control)];
+    _statusLabel.stringValue = [NSString stringWithFormat:LVL(@"Slot %ld for \"%@\" cleared", @"Слот %ld для «%@» очищен"), (long)(slot + 1), LVControlLabel(control)];
     [self refreshValues];
 }
 
@@ -924,7 +925,7 @@ static NSColor *badgeColorForControl(LVControl c) {
     _cancelBtn.keyEquivalent = @"";
     _saveBtn.keyEquivalent = @"";
     _previousPadButtons = [self allPressedButtons];
-    _statusLabel.stringValue = [NSString stringWithFormat:@"Нажми кнопку на геймпаде для «%@» (Esc — отмена)", LVControlLabel(control)];
+    _statusLabel.stringValue = [NSString stringWithFormat:LVL(@"Press a gamepad button for \"%@\" (Esc to cancel)", @"Нажми кнопку на геймпаде для «%@» (Esc — отмена)"), LVControlLabel(control)];
     [self refreshValues];
 }
 
@@ -951,9 +952,9 @@ static NSColor *badgeColorForControl(LVControl c) {
         _padTimer = [NSTimer scheduledTimerWithTimeInterval:0.03 repeats:YES block:^(NSTimer *timer) {
             [weakSelf pollGamepad];
         }];
-        _statusLabel.stringValue = @"Нажимай кнопки на геймпаде — активная кнопка подсветится на схеме";
+        _statusLabel.stringValue = LVL(@"Press buttons on your gamepad — the active button will light up", @"Нажимай кнопки на геймпаде — активная кнопка подсветится на схеме");
     } else {
-        _statusLabel.stringValue = @"Кликни по любому слоту и нажми клавишу, кнопку мыши или колесо";
+        _statusLabel.stringValue = LVL(@"Click any slot and press a key, mouse button, or scroll wheel", @"Кликни по любому слоту и нажми клавишу, кнопку мыши или колесо");
     }
     [self reloadTabContent];
 }
@@ -963,8 +964,8 @@ static NSColor *badgeColorForControl(LVControl c) {
     LVControlPreset preset = (LVControlPreset)sender.selectedItem.tag;
     [_draft applyPreset:preset];
     _statusLabel.stringValue = preset == LVControlPresetClassic
-        ? @"Применён пресет «Классика / Платформер» (Enter / X → A)"
-        : @"Применён пресет «ПК и мышь» (Enter / E → A, WASD + Мышь)";
+        ? LVL(@"Applied \"Classic / Platformer\" preset (Enter / X → A)", @"Применён пресет «Классика / Платформер» (Enter / X → A)")
+        : LVL(@"Applied \"PC & Mouse\" preset (Enter / E → A, WASD + Mouse)", @"Применён пресет «ПК и мышь» (Enter / E → A, WASD + Мышь)");
     [self refreshValues];
 }
 
@@ -990,11 +991,11 @@ static NSColor *badgeColorForControl(LVControl c) {
         _draft.mouseSensitivityPercent = 100;
         _draft.invertMouseY = NO;
         _draft.videoShortcutsWhileCaptured = YES;
-        _statusLabel.stringValue = @"Раскладка клавиатуры и мыши сброшена к стандартной";
+        _statusLabel.stringValue = LVL(@"Keyboard & mouse bindings reset to defaults", @"Раскладка клавиатуры и мыши сброшена к стандартной");
     } else {
         for (NSInteger i = 0; i < LVControlButtonCount; ++i)
             [_draft assignGamepad:[defaults gamepadForControl:i] forControl:i];
-        _statusLabel.stringValue = @"Раскладка геймпада сброшена к стандартной";
+        _statusLabel.stringValue = LVL(@"Gamepad bindings reset to defaults", @"Раскладка геймпада сброшена к стандартной");
     }
     [self refreshValues];
 }
@@ -1032,7 +1033,7 @@ static NSColor *badgeColorForControl(LVControl c) {
     LVControl stolen = [_draft assignInput:inputCode forControl:_listenControl slot:_listenSlot];
     NSString *inName = LVInputName(inputCode);
     if (stolen != LVNoBinding) {
-        _statusLabel.stringValue = [NSString stringWithFormat:@"«%@» назначена на «%@» (снята с «%@»)",
+        _statusLabel.stringValue = [NSString stringWithFormat:LVL(@"\"%@\" bound to \"%@\" (unbound from \"%@\")", @"«%@» назначена на «%@» (снята с «%@»)"),
                                     inName, LVControlLabel(_listenControl), LVControlLabel(stolen)];
     } else {
         _statusLabel.stringValue = [NSString stringWithFormat:@"«%@» → «%@»", inName, LVControlLabel(_listenControl)];
@@ -1046,7 +1047,7 @@ static NSColor *badgeColorForControl(LVControl c) {
 
     if (event.type == NSEventTypeKeyDown && event.keyCode == kVK_Escape) {
         [self stopListening];
-        _statusLabel.stringValue = @"Назначение отменено";
+        _statusLabel.stringValue = LVL(@"Binding cancelled", @"Назначение отменено");
         [self refreshValues];
         return YES;
     }

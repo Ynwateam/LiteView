@@ -8,6 +8,7 @@
 #import "BindingEditor.h"
 #import "Input.h"
 #import "Screen.h"
+#import "L10n.h"
 #import "Stream.h"
 #import <stdatomic.h>
 
@@ -394,7 +395,7 @@ enum {
     fx.layer.borderColor = [NSColor colorWithWhite:1.0 alpha:0.22].CGColor;
     fx.hidden = YES;
 
-    NSTextField *label = [NSTextField labelWithString:@"Ожидание кадра"];
+    NSTextField *label = [NSTextField labelWithString:LVL(@"Waiting for frame", @"Ожидание кадра")];
     label.translatesAutoresizingMaskIntoConstraints = NO;
     label.font = [NSFont monospacedDigitSystemFontOfSize:13 weight:NSFontWeightSemibold];
     label.textColor = [NSColor colorWithWhite:1.0 alpha:0.96];
@@ -427,17 +428,17 @@ enum {
     if (_usingUSB && codec.length) {
         double fps = (_screen.frameGenEnabled && renderFps > 0.5) ? renderFps : (rxFps > 0.5 ? rxFps : renderFps);
         NSString *fgTag = _screen.frameGenEnabled ? @" · FG 2×" : @"";
-        _statsHudLabel.stringValue = [NSString stringWithFormat:@"%@%@%@ · %.1f к/с · %.1f Мбит/с", codec, resPart, fgTag, fps, mbps];
+        _statsHudLabel.stringValue = [NSString stringWithFormat:LVL(@"%@%@%@ · %.1f fps · %.1f Mbps", @"%@%@%@ · %.1f к/с · %.1f Мбит/с"), codec, resPart, fgTag, fps, mbps];
     } else if (_usingUSB) {
         _statsHudLabel.stringValue = res.length
-            ? [NSString stringWithFormat:@"USB · %@ · ожидание потока", res]
-            : @"USB · ожидание потока";
+            ? [NSString stringWithFormat:LVL(@"USB · %@ · waiting for stream", @"USB · %@ · ожидание потока"), res]
+            : LVL(@"USB · waiting for stream", @"USB · ожидание потока");
     } else if (renderFps > 0.5) {
         _statsHudLabel.stringValue = res.length
-            ? [NSString stringWithFormat:@"%@ · %.1f к/с", res, renderFps]
-            : [NSString stringWithFormat:@"%.1f к/с", renderFps];
+            ? [NSString stringWithFormat:LVL(@"%@ · %.1f fps", @"%@ · %.1f к/с"), res, renderFps]
+            : [NSString stringWithFormat:LVL(@"%.1f fps", @"%.1f к/с"), renderFps];
     } else {
-        _statsHudLabel.stringValue = @"Ожидание кадра";
+        _statsHudLabel.stringValue = LVL(@"Waiting for frame", @"Ожидание кадра");
     }
 }
 
@@ -452,9 +453,9 @@ enum {
         double hz = CGDisplayModeGetRefreshRate(dm);
         CFRelease(dm);
         if (hz > 0.5) {
-            _screen.displayInfo = [NSString stringWithFormat:@"Экран %zu×%zu@%.0f Гц", pw, ph, hz];
+            _screen.displayInfo = [NSString stringWithFormat:LVL(@"Display %zu×%zu@%.0f Hz", @"Экран %zu×%zu@%.0f Гц"), pw, ph, hz];
         } else {
-            _screen.displayInfo = [NSString stringWithFormat:@"Экран %zu×%zu", pw, ph];
+            _screen.displayInfo = [NSString stringWithFormat:LVL(@"Display %zu×%zu", @"Экран %zu×%zu"), pw, ph];
         }
     }
 }
@@ -479,8 +480,8 @@ enum {
     _muteMenuItem.state = self.soundMuted ? NSControlStateValueOn : NSControlStateValueOff;
     _muteButton.state = self.soundMuted ? NSControlStateValueOn : NSControlStateValueOff;
     NSString *muteSym = self.soundMuted ? @"speaker.slash.fill" : @"speaker.wave.2.fill";
-    _muteButton.image = [NSImage imageWithSystemSymbolName:muteSym accessibilityDescription:@"Звук"];
-    _muteButton.toolTip = self.soundMuted ? @"Включить звук (⌘M)" : @"Выключить звук (⌘M)";
+    _muteButton.image = [NSImage imageWithSystemSymbolName:muteSym accessibilityDescription:LVL(@"Audio", @"Звук")];
+    _muteButton.toolTip = self.soundMuted ? LVL(@"Unmute (⌘M)", @"Включить звук (⌘M)") : LVL(@"Mute (⌘M)", @"Выключить звук (⌘M)");
     _demoButton.state = (!_usingUSB && !_movie) ? NSControlStateValueOn : NSControlStateValueOff;
     _usbButton.state = _usingUSB ? NSControlStateValueOn : NSControlStateValueOff;
 }
@@ -498,14 +499,14 @@ enum {
     _homeButton.enabled = self.usbHomeAvailable && !_bindingEditor;
     BOOL captured = _input.isMouseCaptured;
     _captureButton.state = captured ? NSControlStateValueOn : NSControlStateValueOff;
-    _captureButton.title = captured ? @"Esc · Выйти" : @"Кл./Мышь";
+    _captureButton.title = captured ? LVL(@"Esc · Release", @"Esc · Выйти") : LVL(@"KB/Mouse", @"Кл./Мышь");
     if (@available(macOS 10.14, *)) {
         _captureButton.bezelColor = captured ? [NSColor systemBlueColor] : nil;
     }
     _captureButton.toolTip = canInput
-        ? @"Передать клавиатуру и мышь на Switch (клик по экрану или ⌘⇧I)"
-        : @"Подключи Switch по USB для передачи ввода";
-    _keyboardMouseItem.title = captured ? @"Освободить клавиатуру и мышь (Esc)" : @"Захватить клавиатуру и мышь";
+        ? LVL(@"Send keyboard & mouse input to Switch (click video or ⌘⇧I)", @"Передать клавиатуру и мышь на Switch (клик по экрану или ⌘⇧I)")
+        : LVL(@"Connect Switch over USB to send input", @"Подключи Switch по USB для передачи ввода");
+    _keyboardMouseItem.title = captured ? LVL(@"Release Keyboard & Mouse (Esc)", @"Освободить клавиатуру и мышь (Esc)") : LVL(@"Capture Keyboard & Mouse", @"Захватить клавиатуру и мышь");
 }
 
 - (void)updateGamepadStatusUI {
@@ -515,11 +516,11 @@ enum {
         if (controller.extendedGamepad) [pads addObject:controller];
     }
     _hasConnectedGamepad = pads.count > 0;
-    _gamepadStatusItem.title = [NSString stringWithFormat:@"Геймпады Mac · %lu/%u",
+    _gamepadStatusItem.title = [NSString stringWithFormat:LVL(@"Mac Gamepads · %lu/%u", @"Геймпады Mac · %lu/%u"),
                                 (unsigned long)MIN(pads.count, LVInputSlots), LVInputSlots];
     [_controllerHapticsMenu removeAllItems];
     for (GCController *controller in pads) {
-        NSString *title = [NSString stringWithFormat:@"Проверить вибрацию · %@", controller.vendorName ?: @"Геймпад"];
+        NSString *title = [NSString stringWithFormat:LVL(@"Test Rumble · %@", @"Проверить вибрацию · %@"), controller.vendorName ?: LVL(@"Gamepad", @"Геймпад")];
         NSMenuItem *test = [_controllerHapticsMenu addItemWithTitle:title action:@selector(testControllerRumble:) keyEquivalent:@""];
         test.target = self;
         test.representedObject = controller;
@@ -546,7 +547,7 @@ enum {
     _screen.oledColors = oled;
     [self updateModeUI];
     if (showHUD) {
-        [self showHUDTitle:(oled ? @"3 · OLED Цвета: Вкл" : @"3 · OLED Цвета: Выкл")
+        [self showHUDTitle:(oled ? LVL(@"3 · OLED Colors: On", @"3 · OLED Цвета: Вкл") : LVL(@"3 · OLED Colors: Off", @"3 · OLED Цвета: Выкл"))
                   subtitle:[LVScreen modeSubtitle:_screen.mode oled:oled smaa:_screen.smaaEnabled frameGen:_screen.frameGenEnabled]
                     symbol:@"sun.max.fill"];
     }
@@ -556,7 +557,7 @@ enum {
     _screen.smaaEnabled = smaa;
     [self updateModeUI];
     if (showHUD) {
-        [self showHUDTitle:(smaa ? @"4 · TAA + SMAA: Вкл" : @"4 · TAA + SMAA: Выкл")
+        [self showHUDTitle:(smaa ? LVL(@"4 · TAA + SMAA: On", @"4 · TAA + SMAA: Вкл") : LVL(@"4 · TAA + SMAA: Off", @"4 · TAA + SMAA: Выкл"))
                   subtitle:[LVScreen modeSubtitle:_screen.mode oled:_screen.oledColors smaa:smaa frameGen:_screen.frameGenEnabled]
                     symbol:@"sparkles"];
     }
@@ -567,7 +568,7 @@ enum {
     [self updateModeUI];
     [self updateStatsHUD];
     if (showHUD) {
-        [self showHUDTitle:(fg ? @"5 · FrameGen 2×: Вкл" : @"5 · FrameGen 2×: Выкл")
+        [self showHUDTitle:(fg ? LVL(@"5 · FrameGen 2×: On", @"5 · FrameGen 2×: Вкл") : LVL(@"5 · FrameGen 2×: Off", @"5 · FrameGen 2×: Выкл"))
                   subtitle:[LVScreen modeSubtitle:_screen.mode oled:_screen.oledColors smaa:_screen.smaaEnabled frameGen:fg]
                     symbol:@"waveform.path.ecg"];
     }
@@ -579,8 +580,8 @@ enum {
     [self updateStatsHUD];
     [self updateModeUI];
     if (showHUD) {
-        [self showHUDTitle:(visible ? @"0 · HUD: Вкл" : @"0 · HUD: Выкл")
-                  subtitle:@"FPS и битрейт поверх видео"
+        [self showHUDTitle:(visible ? LVL(@"0 · HUD: On", @"0 · HUD: Вкл") : LVL(@"0 · HUD: Off", @"0 · HUD: Выкл"))
+                  subtitle:LVL(@"FPS and bitrate overlay", @"FPS и битрейт поверх видео")
                     symbol:@"speedometer"];
     }
 }
@@ -591,31 +592,31 @@ enum {
     NSMenu *bar = [NSMenu new];
     NSMenuItem *appItem = [NSMenuItem new]; [bar addItem:appItem];
     NSMenu *appMenu = [NSMenu new]; appItem.submenu = appMenu;
-    [appMenu addItemWithTitle:@"Завершить LiteView" action:@selector(terminate:) keyEquivalent:@"q"];
+    [appMenu addItemWithTitle:LVL(@"Quit LiteView", @"Завершить LiteView") action:@selector(terminate:) keyEquivalent:@"q"];
 
-    NSMenuItem *sourceItem = [[NSMenuItem alloc] initWithTitle:@"Источник" action:nil keyEquivalent:@""];
-    NSMenu *source = [[NSMenu alloc] initWithTitle:@"Источник"];
+    NSMenuItem *sourceItem = [[NSMenuItem alloc] initWithTitle:LVL(@"Source", @"Источник") action:nil keyEquivalent:@""];
+    NSMenu *source = [[NSMenu alloc] initWithTitle:LVL(@"Source", @"Источник")];
     sourceItem.submenu = source;
     [bar addItem:sourceItem];
     _usbMenuItem = [source addItemWithTitle:@"USB" action:@selector(usb:) keyEquivalent:@""];
     _usbMenuItem.target = self;
-    _demoMenuItem = [source addItemWithTitle:@"Демо" action:@selector(demo:) keyEquivalent:@""];
+    _demoMenuItem = [source addItemWithTitle:LVL(@"Demo", @"Демо") action:@selector(demo:) keyEquivalent:@""];
     _demoMenuItem.target = self;
 
-    NSMenuItem *inputItem = [[NSMenuItem alloc] initWithTitle:@"Управление" action:nil keyEquivalent:@""];
-    NSMenu *inputMenu = [[NSMenu alloc] initWithTitle:@"Управление"];
+    NSMenuItem *inputItem = [[NSMenuItem alloc] initWithTitle:LVL(@"Controls", @"Управление") action:nil keyEquivalent:@""];
+    NSMenu *inputMenu = [[NSMenu alloc] initWithTitle:LVL(@"Controls", @"Управление")];
     inputItem.submenu = inputMenu;
     [bar addItem:inputItem];
-    NSMenuItem *homeItem = [inputMenu addItemWithTitle:@"Домой (Home)" action:@selector(pressHome:) keyEquivalent:@"h"];
+    NSMenuItem *homeItem = [inputMenu addItemWithTitle:LVL(@"Home", @"Домой (Home)") action:@selector(pressHome:) keyEquivalent:@"h"];
     homeItem.target = self;
     homeItem.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
-    [inputMenu addItemWithTitle:@"Настроить управление…" action:@selector(editBindings:) keyEquivalent:@""].target = self;
+    [inputMenu addItemWithTitle:LVL(@"Configure Controls…", @"Настроить управление…") action:@selector(editBindings:) keyEquivalent:@""].target = self;
     [inputMenu addItem:[NSMenuItem separatorItem]];
-    _keyboardMouseItem = [inputMenu addItemWithTitle:@"Захватить клавиатуру и мышь"
+    _keyboardMouseItem = [inputMenu addItemWithTitle:LVL(@"Capture Keyboard & Mouse", @"Захватить клавиатуру и мышь")
                                               action:@selector(toggleKeyboardMouse:) keyEquivalent:@"i"];
     _keyboardMouseItem.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
     _keyboardMouseItem.target = self;
-    _gamepadsItem = [inputMenu addItemWithTitle:@"Передавать геймпады Mac"
+    _gamepadsItem = [inputMenu addItemWithTitle:LVL(@"Forward Mac Gamepads", @"Передавать геймпады Mac")
                                          action:@selector(toggleGamepadForwarding:) keyEquivalent:@"g"];
     _gamepadsItem.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
     _gamepadsItem.target = self;
@@ -625,23 +626,23 @@ enum {
     [inputPrefs registerDefaults:@{@"ControllerMotion": @YES, @"ControllerRumble": @YES}];
     _input.motionEnabled = [inputPrefs boolForKey:@"ControllerMotion"];
     _input.rumbleEnabled = [inputPrefs boolForKey:@"ControllerRumble"];
-    NSMenuItem *motion = [inputMenu addItemWithTitle:@"Гироскоп геймпада"
+    NSMenuItem *motion = [inputMenu addItemWithTitle:LVL(@"Gamepad Gyro", @"Гироскоп геймпада")
         action:@selector(toggleGamepadFeature:) keyEquivalent:@""];
     motion.target = self;
     motion.tag = 1;
     motion.state = _input.motionEnabled ? NSControlStateValueOn : NSControlStateValueOff;
-    NSMenuItem *rumble = [inputMenu addItemWithTitle:@"Вибрация геймпада"
+    NSMenuItem *rumble = [inputMenu addItemWithTitle:LVL(@"Gamepad Rumble", @"Вибрация геймпада")
         action:@selector(toggleGamepadFeature:) keyEquivalent:@""];
     rumble.target = self;
     rumble.tag = 2;
     rumble.state = _input.rumbleEnabled ? NSControlStateValueOn : NSControlStateValueOff;
-    NSMenuItem *releaseInputItem = [inputMenu addItemWithTitle:@"Вернуть управление Switch"
+    NSMenuItem *releaseInputItem = [inputMenu addItemWithTitle:LVL(@"Return Controls to Switch", @"Вернуть управление Switch")
                                                       action:@selector(returnSwitchControls:) keyEquivalent:@"u"];
     releaseInputItem.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
     releaseInputItem.target = self;
     [inputMenu addItem:[NSMenuItem separatorItem]];
-    _gamepadStatusItem = [inputMenu addItemWithTitle:@"Геймпад: не подключён" action:nil keyEquivalent:@""];
-    _controllerHapticsMenu = [[NSMenu alloc] initWithTitle:@"Проверить вибрацию"];
+    _gamepadStatusItem = [inputMenu addItemWithTitle:LVL(@"Gamepad: not connected", @"Геймпад: не подключён") action:nil keyEquivalent:@""];
+    _controllerHapticsMenu = [[NSMenu alloc] initWithTitle:LVL(@"Test Rumble", @"Проверить вибрацию")];
     _gamepadStatusItem.submenu = _controllerHapticsMenu;
 
     _input.gamepadForwarding = YES;
@@ -666,7 +667,7 @@ enum {
         if (self.usbInputAvailable) [self->_input sampleForeground:[self inputForeground]];
     }];
 
-    NSMenuItem *mouseSensitivityItem = [inputMenu addItemWithTitle:@"Чувствительность мыши" action:nil keyEquivalent:@""];
+    NSMenuItem *mouseSensitivityItem = [inputMenu addItemWithTitle:LVL(@"Mouse Sensitivity", @"Чувствительность мыши") action:nil keyEquivalent:@""];
     _mouseSensitivityMenu = [[NSMenu alloc] initWithTitle:mouseSensitivityItem.title];
     mouseSensitivityItem.submenu = _mouseSensitivityMenu;
     for (NSNumber *percent in @[@50, @75, @100, @125, @150, @200, @250, @300, @400]) {
@@ -678,9 +679,9 @@ enum {
     [self syncMouseSensitivityMenu];
 
     NSMenuItem *viewItem = [NSMenuItem new]; [bar addItem:viewItem];
-    NSMenu *view = [NSMenu new]; view.title = @"Просмотр"; viewItem.submenu = view;
-    [view addItemWithTitle:@"Открыть видео…" action:@selector(openMovie:) keyEquivalent:@"o"].target = self;
-    NSMenuItem *capture = [view addItemWithTitle:@"Диагностика USB · записать 5 секунд видео"
+    NSMenu *view = [NSMenu new]; view.title = LVL(@"View", @"Просмотр"); viewItem.submenu = view;
+    [view addItemWithTitle:LVL(@"Open Video…", @"Открыть видео…") action:@selector(openMovie:) keyEquivalent:@"o"].target = self;
+    NSMenuItem *capture = [view addItemWithTitle:LVL(@"USB Diagnostics · record 5s video", @"Диагностика USB · записать 5 секунд видео")
                                          action:@selector(captureUSBVideo:) keyEquivalent:@"d"];
     capture.target = self;
     capture.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
@@ -695,17 +696,17 @@ enum {
         [_modeMenuItems addObject:m];
     }
     [view addItem:[NSMenuItem separatorItem]];
-    _oledMenuItem = [view addItemWithTitle:@"3 · OLED Цвета" action:@selector(toggleOLED:) keyEquivalent:@"3"];
+    _oledMenuItem = [view addItemWithTitle:LVL(@"3 · OLED Colors", @"3 · OLED Цвета") action:@selector(toggleOLED:) keyEquivalent:@"3"];
     _oledMenuItem.target = self;
     _smaaMenuItem = [view addItemWithTitle:@"4 · TAA + SMAA" action:@selector(toggleSMAA:) keyEquivalent:@"4"];
     _smaaMenuItem.target = self;
     _fgMenuItem = [view addItemWithTitle:@"5 · FrameGen 2×" action:@selector(toggleFrameGen:) keyEquivalent:@"5"];
     _fgMenuItem.target = self;
-    _hudMenuItem = [view addItemWithTitle:@"0 · HUD (FPS и битрейт)" action:@selector(toggleStatsHUD:) keyEquivalent:@"0"];
+    _hudMenuItem = [view addItemWithTitle:LVL(@"0 · HUD (FPS & Bitrate)", @"0 · HUD (FPS и битрейт)") action:@selector(toggleStatsHUD:) keyEquivalent:@"0"];
     _hudMenuItem.target = self;
-    _muteMenuItem = [view addItemWithTitle:@"Выключить звук" action:@selector(toggleMute:) keyEquivalent:@"m"];
+    _muteMenuItem = [view addItemWithTitle:LVL(@"Mute Audio", @"Выключить звук") action:@selector(toggleMute:) keyEquivalent:@"m"];
     _muteMenuItem.target = self;
-    NSMenuItem *fs = [view addItemWithTitle:@"Полный экран" action:@selector(toggleFullScreen:) keyEquivalent:@"f"];
+    NSMenuItem *fs = [view addItemWithTitle:LVL(@"Fullscreen", @"Полный экран") action:@selector(toggleFullScreen:) keyEquivalent:@"f"];
     fs.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagControl;
     NSApp.mainMenu = bar;
 
@@ -727,7 +728,7 @@ enum {
     _screen.translatesAutoresizingMaskIntoConstraints = NO;
     [root addSubview:_screen];
 
-    _demoButton = [NSButton buttonWithTitle:@"Демо" target:self action:@selector(demo:)];
+    _demoButton = [NSButton buttonWithTitle:LVL(@"Demo", @"Демо") target:self action:@selector(demo:)];
     [_demoButton setButtonType:NSButtonTypePushOnPushOff];
     _demoButton.bezelStyle = NSBezelStyleRounded;
 
@@ -735,38 +736,38 @@ enum {
     [_usbButton setButtonType:NSButtonTypePushOnPushOff];
     _usbButton.bezelStyle = NSBezelStyleRounded;
 
-    NSButton *file = [NSButton buttonWithTitle:@"Видео…" target:self action:@selector(openMovie:)];
-    file.toolTip = @"Открыть локальный видеофайл (⌘O)";
+    NSButton *file = [NSButton buttonWithTitle:LVL(@"Video…", @"Видео…") target:self action:@selector(openMovie:)];
+    file.toolTip = LVL(@"Open local video file (⌘O)", @"Открыть локальный видеофайл (⌘O)");
 
-    _homeButton = [NSButton buttonWithTitle:@"Домой"
-                                      image:[NSImage imageWithSystemSymbolName:@"house.fill" accessibilityDescription:@"Домой"]
+    _homeButton = [NSButton buttonWithTitle:LVL(@"Home", @"Домой")
+                                      image:[NSImage imageWithSystemSymbolName:@"house.fill" accessibilityDescription:LVL(@"Home", @"Домой")]
                                      target:self action:@selector(pressHome:)];
     _homeButton.imagePosition = NSImageLeading;
     _homeButton.bezelStyle = NSBezelStyleRounded;
     _homeButton.enabled = NO;
-    _homeButton.toolTip = @"Кнопка Home на Switch (⌘⇧H)";
+    _homeButton.toolTip = LVL(@"Switch Home button (⌘⇧H)", @"Кнопка Home на Switch (⌘⇧H)");
 
-    _controlsButton = [NSButton buttonWithTitle:@"Управление"
-                                          image:[NSImage imageWithSystemSymbolName:@"gamecontroller.fill" accessibilityDescription:@"Управление"]
+    _controlsButton = [NSButton buttonWithTitle:LVL(@"Controls", @"Управление")
+                                          image:[NSImage imageWithSystemSymbolName:@"gamecontroller.fill" accessibilityDescription:LVL(@"Controls", @"Управление")]
                                          target:self action:@selector(editBindings:)];
     _controlsButton.imagePosition = NSImageLeading;
     _controlsButton.bezelStyle = NSBezelStyleRounded;
-    _controlsButton.toolTip = @"Настроить клавиши, мышь и геймпад";
+    _controlsButton.toolTip = LVL(@"Configure keyboard, mouse & gamepad", @"Настроить клавиши, мышь и геймпад");
 
-    _captureButton = [NSButton buttonWithTitle:@"Кл./Мышь"
-                                         image:[NSImage imageWithSystemSymbolName:@"keyboard" accessibilityDescription:@"Захват клавомыши"]
+    _captureButton = [NSButton buttonWithTitle:LVL(@"KB/Mouse", @"Кл./Мышь")
+                                         image:[NSImage imageWithSystemSymbolName:@"keyboard" accessibilityDescription:LVL(@"Capture keyboard & mouse", @"Захват клавомыши")]
                                         target:self action:@selector(toggleKeyboardMouse:)];
     _captureButton.imagePosition = NSImageLeading;
     [_captureButton setButtonType:NSButtonTypePushOnPushOff];
     _captureButton.bezelStyle = NSBezelStyleRounded;
     _captureButton.enabled = NO;
 
-    _muteButton = [NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:@"speaker.wave.2.fill" accessibilityDescription:@"Звук"]
+    _muteButton = [NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:@"speaker.wave.2.fill" accessibilityDescription:LVL(@"Audio", @"Звук")]
                                      target:self action:@selector(toggleMute:)];
     [_muteButton setButtonType:NSButtonTypePushOnPushOff];
     _muteButton.bezelStyle = NSBezelStyleRounded;
 
-    NSArray *segLabels = @[@"1 Оригинал", @"2 Ultra M4"];
+    NSArray *segLabels = @[LVL(@"1 Original", @"1 Оригинал"), @"2 Ultra M4"];
     _modes = [NSSegmentedControl segmentedControlWithLabels:segLabels
                                                trackingMode:NSSegmentSwitchTrackingSelectOne
                                                      target:self
@@ -1105,8 +1106,8 @@ enum {
             strong->_bindings = bindings;
             [strong->_input setBindings:bindings];
             [strong syncMouseSensitivityMenu];
-            [strong showHUDTitle:@"Управление обновлено"
-                        subtitle:@"Новые клавиши, мышь и настройки сохранены"
+            [strong showHUDTitle:LVL(@"Controls Updated", @"Управление обновлено")
+                        subtitle:LVL(@"New bindings and settings saved", @"Новые клавиши, мышь и настройки сохранены")
                           symbol:@"gamecontroller.fill"];
         }
         strong->_bindingEditor = nil;
@@ -1131,8 +1132,8 @@ enum {
             NSPoint point = [_window convertRectToScreen:[_screen convertRect:center toView:nil]].origin;
             CGWarpMouseCursorPosition(CGPointMake(point.x, NSMaxY(NSScreen.screens.firstObject.frame) - point.y));
             [self updateInputButtonsUI];
-            [self showHUDTitle:@"Клавиатура и мышь подключены к Switch"
-                      subtitle:@"Нажми Esc, чтобы вернуть курсор Mac"
+            [self showHUDTitle:LVL(@"Keyboard & Mouse Captured", @"Клавиатура и мышь подключены к Switch")
+                      subtitle:LVL(@"Press Esc to release cursor back to Mac", @"Нажми Esc, чтобы вернуть курсор Mac")
                         symbol:@"keyboard.badge.ellipsis"];
         } else {
             NSBeep();
@@ -1200,8 +1201,8 @@ enum {
     self.activeSound.muted = muted;
     _movie.muted = muted;
     [self updateModeUI];
-    [self showHUDTitle:(muted ? @"Звук выключен" : @"Звук включён")
-              subtitle:(muted ? @"Поток продолжается без звука" : @"Воспроизведение 48 кГц")
+    [self showHUDTitle:(muted ? LVL(@"Audio Muted", @"Звук выключен") : LVL(@"Audio Unmuted", @"Звук включён"))
+              subtitle:(muted ? LVL(@"Stream continues muted", @"Поток продолжается без звука") : LVL(@"48 kHz playback", @"Воспроизведение 48 кГц"))
                 symbol:(muted ? @"speaker.slash.fill" : @"speaker.wave.2.fill")];
 }
 
@@ -1221,7 +1222,7 @@ enum {
     [_movie pause]; [_movieTimer invalidate]; _movieTimer = nil; _movie = nil; _movieOutput = nil;
     self.generation += 1;
     _screen.generation = self.generation;
-    _screen.details = @"Ожидание кадра";
+    _screen.details = LVL(@"Waiting for frame", @"Ожидание кадра");
     return self.generation;
 }
 
@@ -1252,7 +1253,7 @@ enum {
         if (![self->_movieOutput hasNewPixelBufferForItemTime:t]) {
             if (self->_movie.rate == 0 && CMTIME_IS_NUMERIC(item.duration) &&
                 CMTimeGetSeconds(item.duration) - CMTimeGetSeconds(item.currentTime) < 0.05) {
-                [timer invalidate]; self.state = @"Видео завершено";
+                [timer invalidate]; self.state = LVL(@"Video finished", @"Видео завершено");
             }
             return;
         }
@@ -1281,7 +1282,7 @@ enum {
 - (void)captureUSBVideo:(id)sender {
     if (!_usingUSB) [self usb:nil];
     self.videoCaptureRequest++;
-    self.state = @"Диагностика USB · жду ключевой кадр";
+    self.state = LVL(@"USB Diagnostics · waiting for keyframe", @"Диагностика USB · жду ключевой кадр");
 }
 
 static CVPixelBufferRef decodeJPEGToBGRA(NSData *jpeg) {
@@ -1363,7 +1364,7 @@ static void appendVideoPacket(NSMutableData *target, uint8_t kind, uint64_t pts,
     self.usbFps = 0.0;
     self.usbMbps = 0.0;
     self.usbCodecLabel = nil;
-    self.state = usb ? @"USB · ожидаю отправитель LiteView/1" : @"Демо · 720p60";
+    self.state = usb ? LVL(@"USB · waiting for LiteView/1 sender", @"USB · ожидаю отправитель LiteView/1") : LVL(@"Demo · 720p60", @"Демо · 720p60");
     dispatch_async(_reader, ^{
         LVActive active = ^BOOL { return self.generation == gen; };
         NSString *metricsPath = usb ? self.usbMetricsPath : nil;
@@ -1433,7 +1434,7 @@ static void appendVideoPacket(NSMutableData *target, uint8_t kind, uint64_t pts,
                         double rxMbps = (double)rateBytes * 8e-6 / span;
                         self.usbFps = rxFps;
                         self.usbMbps = rxMbps;
-                        self.usbIngress = [NSString stringWithFormat:@"USB · %@ · приём %.1f к/с · %.1f Мбит/с",
+                        self.usbIngress = [NSString stringWithFormat:LVL(@"USB · %@ · rx %.1f fps · %.1f Mbps", @"USB · %@ · приём %.1f к/с · %.1f Мбит/с"),
                                            codec, rxFps, rxMbps];
                         lastUiReport = arrival;
                     }
@@ -1469,10 +1470,10 @@ static void appendVideoPacket(NSMutableData *target, uint8_t kind, uint64_t pts,
                     } else {
                         NSString *path = [NSTemporaryDirectory() stringByAppendingPathComponent:@"LiteView-USB-H264.lv"];
                         if ([captureData writeToFile:path atomically:YES]) {
-                            self.state = @"Диагностика USB · входное видео записано";
+                            self.state = LVL(@"USB Diagnostics · input video saved", @"Диагностика USB · входное видео записано");
                             NSLog(@"LiteView capture: %@", path);
                         } else {
-                            self.state = @"Не удалось записать диагностическое видео";
+                            self.state = LVL(@"Failed to save diagnostic video", @"Не удалось записать диагностическое видео");
                         }
                         captureData = nil;
                     }
@@ -1480,7 +1481,7 @@ static void appendVideoPacket(NSMutableData *target, uint8_t kind, uint64_t pts,
             }
             if (kind == 3) {
                 [sound play:bytes];
-                if (sound.issue && active()) self.state = [@"Звук: " stringByAppendingString:sound.issue];
+                if (sound.issue && active()) self.state = [LVL(@"Audio: ", @"Звук: ") stringByAppendingString:sound.issue];
             }
             if (kind == 1 || kind == 2) {
                 uint64_t frameID = (kind == 2) ? seq++ : 0;
@@ -1508,14 +1509,14 @@ static void appendVideoPacket(NSMutableData *target, uint8_t kind, uint64_t pts,
                         }
                         BOOL recovering = decoder.isRecovering;
                         if (recovering != wasRecovering) {
-                            self.state = recovering ? @"H.264 · разрыв потока, жду ключевой кадр"
-                                : (usb ? [@"USB · видео восстановлено · " stringByAppendingString:decoder.decoderName] : @"Демо · 720p60");
+                            self.state = recovering ? LVL(@"H.264 · stream break, waiting for keyframe", @"H.264 · разрыв потока, жду ключевой кадр")
+                                : (usb ? [LVL(@"USB · video recovered · ", @"USB · видео восстановлено · ") stringByAppendingString:decoder.decoderName] : LVL(@"Demo · 720p60", @"Демо · 720p60"));
                             wasRecovering = recovering;
                         }
                     }
                     if (atomic_load(&failed) && active()) {
                         self.usbIngress = nil;
-                        self.state = @"Ошибка H.264 · перезапусти источник";
+                        self.state = LVL(@"H.264 error · restart source", @"Ошибка H.264 · перезапусти источник");
                     }
                 }});
             }
@@ -1530,7 +1531,7 @@ static void appendVideoPacket(NSMutableData *target, uint8_t kind, uint64_t pts,
                         if (!menuShown) {
                             menuShown = YES;
                             configuredOnce = NO;
-                            self.state = @"USB · Меню (720p)";
+                            self.state = LVL(@"USB · Menu (720p)", @"USB · Меню (720p)");
                         }
                     }
                 }});
@@ -1596,7 +1597,7 @@ static void appendVideoPacket(NSMutableData *target, uint8_t kind, uint64_t pts,
                     self.usbFps = 0.0;
                     self.usbMbps = 0.0;
                     self.usbCodecLabel = nil;
-                    self.state = [err stringByAppendingString:@" · повтор через 1 с"];
+                    self.state = [err stringByAppendingString:LVL(@" · retry in 1s", @" · повтор через 1 с")];
                     dispatch_sync(videoQueue, ^{});
                     [sound stop]; seq += 2;
                     [NSThread sleepForTimeInterval:1];
@@ -1606,11 +1607,11 @@ static void appendVideoPacket(NSMutableData *target, uint8_t kind, uint64_t pts,
             }
         } else {
             NSData *demo = [NSData dataWithContentsOfURL:[NSBundle.mainBundle URLForResource:@"demo" withExtension:@"lv"]];
-            if (!demo) self.state = @"Отсутствует тестовый ролик";
+            if (!demo) self.state = LVL(@"Missing demo video", @"Отсутствует тестовый ролик");
             while (demo && active() && !atomic_load(&failed)) { @autoreleasepool {
                 LVParser *parser = [LVParser new];
                 first = YES; seq += 2;
-                if (![parser push:demo packet:receive] || !parser.atBoundary) { self.state = @"Повреждён тестовый поток"; break; }
+                if (![parser push:demo packet:receive] || !parser.atBoundary) { self.state = LVL(@"Corrupted demo stream", @"Повреждён тестовый поток"); break; }
                 double tail = start + 2.0 - CACurrentMediaTime();
                 if (active() && tail > 0 && tail < 0.1) [NSThread sleepForTimeInterval:tail];
             }}

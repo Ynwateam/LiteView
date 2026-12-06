@@ -1,4 +1,5 @@
 #import "Bindings.h"
+#import "L10n.h"
 #import <Carbon/Carbon.h>
 #import <GameController/GameController.h>
 #include "../shared/InputReport.h"
@@ -24,27 +25,39 @@ uint32_t LVPressedGamepadButtons(GCExtendedGamepad *pad) {
 }
 
 NSString *LVGamepadButtonName(NSInteger button) {
-    static NSString *const names[LVControlButtonCount] = {
+    static NSString *const namesRu[LVControlButtonCount] = {
         @"Нижняя · A / ×", @"Правая · B / ○", @"Левая · X / □", @"Верхняя · Y / △",
         @"Нажатие левого стика (L3)", @"Нажатие правого стика (R3)", @"Левый бампер (L)", @"Правый бампер (R)",
         @"Левый курок (ZL)", @"Правый курок (ZR)", @"Menu / Options (+)", @"View / Create (−)",
         @"Крестовина ←", @"Крестовина ↑", @"Крестовина →", @"Крестовина ↓", @"Home / PS",
     };
-    return button < 0 || button >= LVControlButtonCount ? @"Не назначено" : names[button];
+    static NSString *const namesEn[LVControlButtonCount] = {
+        @"Bottom · A / ×", @"Right · B / ○", @"Left · X / □", @"Top · Y / △",
+        @"Left Stick Click (L3)", @"Right Stick Click (R3)", @"Left Bumper (L)", @"Right Bumper (R)",
+        @"Left Trigger (ZL)", @"Right Trigger (ZR)", @"Menu / Options (+)", @"View / Create (−)",
+        @"D-Pad ←", @"D-Pad ↑", @"D-Pad →", @"D-Pad ↓", @"Home / PS",
+    };
+    if (button < 0 || button >= LVControlButtonCount) return LVL(@"Unassigned", @"Не назначено");
+    return LVIsRussian() ? namesRu[button] : namesEn[button];
 }
 
 NSInteger LVGamepadButtonCount(void) { return LVControlButtonCount; }
 
 NSString *LVControlLabel(LVControl control) {
-    static NSString *const names[LVControlCount] = {
+    static NSString *const namesRu[LVControlCount] = {
         @"A", @"B", @"X", @"Y", @"L3", @"R3", @"L", @"R", @"ZL", @"ZR", @"+", @"−",
         @"←", @"↑", @"→", @"↓", @"Home", @"Стик ←", @"Стик ↑", @"Стик →", @"Стик ↓",
     };
-    return (control >= 0 && control < LVControlCount) ? names[control] : @"";
+    static NSString *const namesEn[LVControlCount] = {
+        @"A", @"B", @"X", @"Y", @"L3", @"R3", @"L", @"R", @"ZL", @"ZR", @"+", @"−",
+        @"←", @"↑", @"→", @"↓", @"Home", @"Stick ←", @"Stick ↑", @"Stick →", @"Stick ↓",
+    };
+    if (control < 0 || control >= LVControlCount) return @"";
+    return LVIsRussian() ? namesRu[control] : namesEn[control];
 }
 
 NSString *LVControlDescription(LVControl control) {
-    static NSString *const desc[LVControlCount] = {
+    static NSString *const descRu[LVControlCount] = {
         @"Подтвердить / Действие",
         @"Назад / Прыжок",
         @"Меню игры / Спецдействие",
@@ -67,7 +80,31 @@ NSString *LVControlDescription(LVControl control) {
         @"Движение вправо",
         @"Движение назад",
     };
-    return (control >= 0 && control < LVControlCount) ? desc[control] : @"";
+    static NSString *const descEn[LVControlCount] = {
+        @"Confirm / Action",
+        @"Back / Jump",
+        @"Game Menu / Special",
+        @"Interact / Attack",
+        @"Left Stick Click (Sprint)",
+        @"Right Stick Click (Camera)",
+        @"Left Bumper",
+        @"Right Bumper",
+        @"Left Trigger (Aim)",
+        @"Right Trigger (Fire)",
+        @"Plus · Pause / Menu",
+        @"Minus · Map / Status",
+        @"D-Pad Left",
+        @"D-Pad Up",
+        @"D-Pad Right",
+        @"D-Pad Down",
+        @"Home (System Menu)",
+        @"Move Left",
+        @"Move Forward",
+        @"Move Right",
+        @"Move Back",
+    };
+    if (control < 0 || control >= LVControlCount) return @"";
+    return LVIsRussian() ? descRu[control] : descEn[control];
 }
 
 NSInteger LVBindingKeyCode(unsigned short code) {
@@ -143,7 +180,7 @@ static NSString *staticAnsiKeyName(NSInteger code) {
 NSString *LVInputName(NSInteger code) {
     switch (code) {
         case LVNoBinding: return @"—";
-        case kVK_Space: return @"Пробел";
+        case kVK_Space: return LVL(@"Space", @"Пробел");
         case kVK_Return: return @"Enter";
         case kVK_ANSI_KeypadEnter: return @"Num ⏎";
         case kVK_Tab: return @"Tab";
@@ -164,13 +201,13 @@ NSString *LVInputName(NSInteger code) {
         case kVK_F4: return @"F4"; case kVK_F5: return @"F5"; case kVK_F6: return @"F6";
         case kVK_F7: return @"F7"; case kVK_F8: return @"F8"; case kVK_F9: return @"F9";
         case kVK_F10: return @"F10"; case kVK_F11: return @"F11"; case kVK_F12: return @"F12";
-        case LVInputMouseLeft: return @"ЛКМ";
-        case LVInputMouseRight: return @"ПКМ";
-        case LVInputMouseMiddle: return @"СКМ";
-        case LVInputMouseSide1: return @"Мышь 4";
-        case LVInputMouseSide2: return @"Мышь 5";
-        case LVInputWheelUp: return @"Колесо ↑";
-        case LVInputWheelDown: return @"Колесо ↓";
+        case LVInputMouseLeft: return LVL(@"LMB", @"ЛКМ");
+        case LVInputMouseRight: return LVL(@"RMB", @"ПКМ");
+        case LVInputMouseMiddle: return LVL(@"MMB", @"СКМ");
+        case LVInputMouseSide1: return LVL(@"Mouse 4", @"Мышь 4");
+        case LVInputMouseSide2: return LVL(@"Mouse 5", @"Мышь 5");
+        case LVInputWheelUp: return LVL(@"Wheel ↑", @"Колесо ↑");
+        case LVInputWheelDown: return LVL(@"Wheel ↓", @"Колесо ↓");
     }
     NSString *ansi = staticAnsiKeyName(code);
     if (ansi) return ansi;
@@ -192,7 +229,7 @@ NSString *LVInputName(NSInteger code) {
         }
         if (name.length) return name;
     }
-    return [NSString stringWithFormat:@"Клавиша %ld", (long)code];
+    return [NSString stringWithFormat:LVL(@"Key %ld", @"Клавиша %ld"), (long)code];
 }
 
 NSString *LVKeyName(NSInteger code) { return LVInputName(code); }
