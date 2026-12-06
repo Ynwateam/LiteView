@@ -137,14 +137,14 @@ static BOOL controllerMotion(GCController *pad, BOOL enabled, LVRotationState *s
 
 @interface LVPadHaptics : NSObject
 - (instancetype)initWithQueue:(dispatch_queue_t)queue;
-- (void)play:(LVPadRumble)rumble onController:(GCController *)controller;
+- (void)play:(LVPadRumble)rumble onController:(GCController *)controller holdSeconds:(NSTimeInterval)holdSeconds;
 - (void)stop;
 @end
 
 @implementation LVPadHaptics {
     __weak GCController *_controller;
     CHHapticEngine *_engine;
-    id<CHHapticAdvancedPatternPlayer> _player;
+    id<CHHapticPatternPlayer> _player;
     NSTimeInterval _deadline;
     BOOL _watchdogArmed;
     BOOL _reportedFailure;
@@ -168,12 +168,13 @@ static BOOL controllerMotion(GCController *pad, BOOL enabled, LVRotationState *s
     const int64_t delay = (int64_t)(MAX(0.0, _deadline - CACurrentMediaTime()) * NSEC_PER_SEC);
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delay), _queue, ^{
         self->_watchdogArmed = NO;
+        if (!self->_deadline) return;
         if (CACurrentMediaTime() >= self->_deadline) [self stop];
         else [self armWatchdog];
     });
 }
 
-- (void)play:(LVPadRumble)rumble onController:(GCController *)controller {
+- (void)play:(LVPadRumble)rumble onController:(GCController *)controller holdSeconds:(NSTimeInterval)holdSeconds {
     const float low = (float)rumble.low / 255.0f;
     const float high = (float)rumble.high / 255.0f;
     if (!controller.haptics || low + high == 0.0f) {
@@ -188,38 +189,63 @@ static BOOL controllerMotion(GCController *pad, BOOL enabled, LVRotationState *s
         _reportedFailure = NO;
     }
     NSError *error = nil;
+    BOOL engineReady = NO;
     if (!_engine) {
         GCDeviceHaptics *haptics = controller.haptics;
         for (GCHapticsLocality locality in @[GCHapticsLocalityHandles, GCHapticsLocalityDefault,
                                            GCHapticsLocalityLeftHandle, GCHapticsLocalityRightHandle]) {
             if (![haptics.supportedLocalities containsObject:locality]) continue;
             CHHapticEngine *candidate = [haptics createEngineWithLocality:locality];
+            if (!candidate) continue;
             if ([candidate startAndReturnError:&error]) {
                 _engine = candidate;
                 _engine.autoShutdownEnabled = YES;
+                __weak LVPadHaptics *weakSelf = self;
+                dispatch_queue_t queue = _queue;
+                _engine.stoppedHandler = ^(CHHapticEngineStoppedReason reason) {
+                    (void)reason;
+                    dispatch_async(queue, ^{
+                        LVPadHaptics *strong = weakSelf;
+                        if (!strong || strong->_engine != candidate) return;
+                        strong->_player = nil;
+                        strong->_deadline = 0;
+                    });
+                };
+                _engine.resetHandler = ^{
+                    dispatch_async(queue, ^{
+                        LVPadHaptics *strong = weakSelf;
+                        if (!strong || strong->_engine != candidate) return;
+                        strong->_player = nil;
+                        strong->_engine = nil;
+                        strong->_deadline = 0;
+                    });
+                };
+                engineReady = YES;
                 NSLog(@"LiteView rumble: %@ · %@", controller.vendorName, locality);
                 break;
             }
         }
+    } else {
+        engineReady = [_engine startAndReturnError:&error];
     }
-    if (_engine && !_player && [_engine startAndReturnError:&error]) {
+    if (_engine && engineReady && !_player) {
+        // Basic CHHapticPatternPlayer works with macOS GCDeviceHaptics (advanced players fail with XPC 4097).
         CHHapticEventParameter *intensity = [[CHHapticEventParameter alloc]
             initWithParameterID:CHHapticEventParameterIDHapticIntensity value:1.0f];
         CHHapticEventParameter *sharpness = [[CHHapticEventParameter alloc]
             initWithParameterID:CHHapticEventParameterIDHapticSharpness value:0.5f];
         CHHapticEvent *event = [[CHHapticEvent alloc] initWithEventType:CHHapticEventTypeHapticContinuous
-            parameters:@[intensity, sharpness] relativeTime:0 duration:0.25];
+            parameters:@[intensity, sharpness] relativeTime:0 duration:GCHapticDurationInfinite];
         CHHapticPattern *pattern = [[CHHapticPattern alloc] initWithEvents:@[event] parameters:@[] error:&error];
-        if (pattern) _player = [_engine createAdvancedPlayerWithPattern:pattern error:&error];
-        _player.loopEnabled = YES;
+        if (pattern) _player = [_engine createPlayerWithPattern:pattern error:&error];
         if (![_player startAtTime:CHHapticTimeImmediate error:&error]) _player = nil;
     }
     CHHapticDynamicParameter *level = [[CHHapticDynamicParameter alloc]
         initWithParameterID:CHHapticDynamicParameterIDHapticIntensityControl value:fmaxf(low, high) relativeTime:0];
     CHHapticDynamicParameter *texture = [[CHHapticDynamicParameter alloc]
         initWithParameterID:CHHapticDynamicParameterIDHapticSharpnessControl value:high / (low + high) - 0.5f relativeTime:0];
-    if ([_player sendParameters:@[level, texture] atTime:CHHapticTimeImmediate error:&error]) {
-        _deadline = CACurrentMediaTime() + 0.175;
+    if (_player && [_player sendParameters:@[level, texture] atTime:CHHapticTimeImmediate error:&error]) {
+        _deadline = CACurrentMediaTime() + holdSeconds;
         [self armWatchdog];
         _reportedFailure = NO;
     } else {
@@ -236,6 +262,7 @@ static BOOL controllerMotion(GCController *pad, BOOL enabled, LVRotationState *s
 @implementation LVInput {
     GCController *_pads[LVInputSlots];
     LVPadHaptics *_haptics[LVInputSlots];
+    LVPadHaptics *_testHaptics;
     BOOL _rumbling[LVInputSlots];
     dispatch_queue_t _hapticQueue[LVInputSlots];
     LVInputMotion _motionReport;
@@ -322,7 +349,7 @@ static BOOL controllerMotion(GCController *pad, BOOL enabled, LVRotationState *s
     LVPadHaptics *haptics = _haptics[slot];
     const double received = CACurrentMediaTime();
     dispatch_async(_hapticQueue[slot], ^{
-        if (CACurrentMediaTime() - received < 0.12) [haptics play:sample onController:controller];
+        if (CACurrentMediaTime() - received < 0.12) [haptics play:sample onController:controller holdSeconds:0.175];
     });
 }
 
@@ -334,8 +361,9 @@ static BOOL controllerMotion(GCController *pad, BOOL enabled, LVRotationState *s
     }
     // Local vibration is also testable without a Switch or an active USB stream.
     dispatch_queue_t queue = _hapticQueue[0];
-    LVPadHaptics *test = [[LVPadHaptics alloc] initWithQueue:queue];
-    dispatch_async(queue, ^{ [test play:(LVPadRumble){180, 90} onController:controller]; });
+    if (!_testHaptics) _testHaptics = [[LVPadHaptics alloc] initWithQueue:queue];
+    LVPadHaptics *test = _testHaptics;
+    dispatch_async(queue, ^{ [test play:(LVPadRumble){180, 90} onController:controller holdSeconds:0.25]; });
 }
 
 - (void)setBindings:(LVBindings *)bindings {

@@ -1389,8 +1389,8 @@ static bool vi_shared_slot_current(const LvViFrame *request) {
 
 static Result vi_wait_producer_fences(const LvViFrame *frame, u64 *elapsed_us) {
     const u64 start = armGetSystemTick();
-    // A late game's frame must not block capture of the next presented buffer.
-    const s32 budget_us = frame->frame.reserved & LV_FRAME_FLAG_APPLET ? 50000 : 16000;
+    // Games with pipelined GPU queues frequently signal >16 ms after QueueBuffer.
+    const s32 budget_us = 50000;
     for (u32 i = 0; i < frame->fence_count; ++i) {
         NvFence fence = {.id = frame->fences[i].id, .value = frame->fences[i].value};
         s32 remaining = budget_us - (s32)(armTicksToNs(armGetSystemTick() - start) / 1000);
@@ -2089,6 +2089,7 @@ static void video_thread_fn(void *arg) {
     u64 next_init_tick = 0;
     u64 next_salty_tick = 0;
     u64 vi_process = 0;
+    u64 vi_pipe_start = 0;
     u64 vi_last_copy = 0;
     bool has_last_slot = false;
     int last_slot = 0;
@@ -2154,12 +2155,14 @@ static void video_thread_fn(void *arg) {
                 vi_encode_drain();
                 game_pipe_close(&g_vi_gpipe);
                 next_init_tick = 0;
+                vi_pipe_start = now_t;
                 vi_last_copy = 0;
                 has_last_slot = false;
                 vi_process = vi.process_id;
                 g_need_headers = true;
                 memset(g_pipe_last_tick, 0, sizeof(g_pipe_last_tick));
             }
+            if (!vi_pipe_start) vi_pipe_start = now_t;
             g_pipe_run = (u32)(vi.process_id ^ (vi.program_id >> 32) ^ vi.program_id);
             if (now_t < next_init_tick) goto capture_jpeg;
 
@@ -2289,9 +2292,9 @@ static void video_thread_fn(void *arg) {
                 frame = vi.frame;
                 u32 offer_w, offer_h;
                 vi_output_size(&cfg, &frame, &offer_w, &offer_h);
+                surface = vi_surface(&frame);
                 const bool ready = vi_process == vi.process_id && offer_w <= g_vi_gpipe.cfg_w &&
                                    offer_h <= g_vi_gpipe.cfg_h && surface.span <= g_vi_gpipe.capture_bytes;
-                surface = vi_surface(&frame);
                 PipeDiagStage stage = PipeDiagRegistry;
                 u64 fence_us = 0, elapsed_us = 0;
                 grc = ready ? vi_take_pixels(&g_vi_gpipe, &vi, &surface, slot, &stage, &fence_us, &elapsed_us)
@@ -2339,10 +2342,13 @@ static void video_thread_fn(void *arg) {
                     continue;
                 }
             }
-            if (vi_last_copy && armTicksToNs(armGetSystemTick() - vi_last_copy) < vi_timeout_ns) continue;
+            const u64 active_ref = vi_last_copy ? vi_last_copy : vi_pipe_start;
+            const u64 stall_grace_ns = (vi_timeout_ns > 2500000000ULL) ? vi_timeout_ns : 2500000000ULL;
+            if (active_ref && armTicksToNs(armGetSystemTick() - active_ref) < stall_grace_ns) continue;
             goto capture_jpeg;
         }
         vi_process = 0;
+        vi_pipe_start = 0;
         has_last_slot = false;
 
         bool game_active = (frame.magic == LV_CAP_MAGIC && game_tick != 0 &&

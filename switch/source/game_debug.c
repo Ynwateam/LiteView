@@ -112,7 +112,7 @@ Result lv_game_debug_open(LvGameDebug *debug, u64 process_id, u64 program_id) {
 }
 
 static Result read_chunked_yield(LvGameDebug *debug, u64 address, size_t size, void *out) {
-    enum { DebugChunkBytes = 0x100000u };
+    enum { DebugChunkBytes = 0x200000u };
     size_t done = 0;
     while (done < size) {
         size_t chunk = size - done;
