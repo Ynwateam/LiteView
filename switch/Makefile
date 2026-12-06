@@ -9,8 +9,8 @@ CFLAGS    := -g -Wall -Wextra -O2 -ffunction-sections $(ARCH) -D__SWITCH__ -I$(D
 LDFLAGS   := -specs=$(DEVKITPRO)/libnx/switch.specs -g $(ARCH) -L$(DEVKITPRO)/libnx/lib
 
 TARGET    := liteview-nx
-SRCS      := source/main.c source/input.c source/game_debug.c ../capture/vic.c ../capture/msenc.c ../capture/surface.c
-OBJS      := build/main.o build/input.o build/game_debug.o build/vic.o build/msenc.o build/surface.o
+SRCS      := source/main.c source/input.c source/game_debug.c ../capture/vic.c ../capture/msenc.c ../capture/surface.c ../capture/resolve.c
+OBJS      := build/main.o build/input.o build/game_debug.o build/vic.o build/msenc.o build/surface.o build/resolve.o
 
 .PHONY: all clean
 
@@ -39,6 +39,10 @@ build/msenc.o: ../capture/msenc.c ../capture/msenc.h ../capture/msenc_drv.h ../c
 build/surface.o: ../capture/surface.c ../capture/surface.h
 	@mkdir -p build/exefs
 	$(CC) $(CFLAGS) -c ../capture/surface.c -o build/surface.o
+
+build/resolve.o: ../capture/resolve.c ../capture/resolve.h ../capture/resolve_commands.h ../capture/bridge.h ../capture/surface.h
+	@mkdir -p build/exefs
+	$(CC) $(CFLAGS) -c ../capture/resolve.c -o build/resolve.o
 
 $(TARGET).nsp: $(OBJS) liteview-nx.json
 	$(CC) $(LDFLAGS) $(OBJS) -lnx -o build/liteview-nx.elf

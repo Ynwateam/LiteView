@@ -15,6 +15,7 @@ typedef struct {
     uint32_t oledColors;
     uint32_t hasHistory;
     float framePhase;
+    uint32_t strongAA;
 } LVColorParams;
 
 typedef struct {
@@ -33,6 +34,7 @@ static NSString *const kLVMetalSource = @
 "    uint oledColors;\n"
 "    uint hasHistory;\n"
 "    float framePhase;\n"
+"    uint strongAA;\n"
 "};\n"
 "\n"
 "struct LVPresentParams {\n"
@@ -149,14 +151,14 @@ static NSString *const kLVMetalSource = @
 "\n"
 "    float dL = max(abs(smaa_luma(c) - smaa_luma(cL)), max(abs(c.r - cL.r), max(abs(c.g - cL.g), abs(c.b - cL.b))) * 0.75f);\n"
 "    float dT = max(abs(smaa_luma(c) - smaa_luma(cT)), max(abs(c.r - cT.r), max(abs(c.g - cT.g), abs(c.b - cT.b))) * 0.75f);\n"
-"    float2 edges = step(float2(0.085f), float2(dL, dT));\n"
+"    float2 edges = step(float2(0.052f), float2(dL, dT));\n"
 "    if (edges.x + edges.y > 0.0f) {\n"
 "        float dR = abs(smaa_luma(c) - smaa_luma(cR));\n"
 "        float dB = abs(smaa_luma(c) - smaa_luma(cB));\n"
 "        float dLL = abs(smaa_luma(cL) - smaa_luma(cLL));\n"
 "        float dTT = abs(smaa_luma(cT) - smaa_luma(cTT));\n"
 "        float maxC = max(max(dL, dT), max(max(dR, dB), max(dLL, dTT)));\n"
-"        edges *= step(0.5f * maxC, float2(dL, dT));\n"
+"        edges *= step(0.45f * maxC, float2(dL, dT));\n"
 "    }\n"
 "    outEdges.write(float4(edges, 0.0f, 1.0f), gid);\n"
 "}\n"
@@ -173,8 +175,8 @@ static NSString *const kLVMetalSource = @
 "\n"
 "    if (e.g > 0.5f) {\n"
 "        int dL = 0, dR = 0;\n"
-"        while (dL < 11 && (px - dL - 1) >= 0 && inEdges.read(uint2(px - dL - 1, py)).g > 0.5f) dL++;\n"
-"        while (dR < 11 && (px + dR + 1) < iw  && inEdges.read(uint2(px + dR + 1, py)).g > 0.5f) dR++;\n"
+"        while (dL < 24 && (px - dL - 1) >= 0 && inEdges.read(uint2(px - dL - 1, py)).g > 0.5f) dL++;\n"
+"        while (dR < 24 && (px + dR + 1) < iw  && inEdges.read(uint2(px + dR + 1, py)).g > 0.5f) dR++;\n"
 "        int xL = px - dL;\n"
 "        int xR = px + dR + 1;\n"
 "        bool upL   = (py > 0) && (inEdges.read(uint2(xL, py - 1)).r > 0.5f);\n"
@@ -198,8 +200,8 @@ static NSString *const kLVMetalSource = @
 "\n"
 "    if (e.r > 0.5f) {\n"
 "        int dT = 0, dB = 0;\n"
-"        while (dT < 11 && (py - dT - 1) >= 0 && inEdges.read(uint2(px, py - dT - 1)).r > 0.5f) dT++;\n"
-"        while (dB < 11 && (py + dB + 1) < ih  && inEdges.read(uint2(px, py + dB + 1)).r > 0.5f) dB++;\n"
+"        while (dT < 24 && (py - dT - 1) >= 0 && inEdges.read(uint2(px, py - dT - 1)).r > 0.5f) dT++;\n"
+"        while (dB < 24 && (py + dB + 1) < ih  && inEdges.read(uint2(px, py + dB + 1)).r > 0.5f) dB++;\n"
 "        int yT = py - dT;\n"
 "        int yB = py + dB + 1;\n"
 "        bool leftT  = (px > 0) && (inEdges.read(uint2(px - 1, yT)).g > 0.5f);\n"
@@ -220,7 +222,17 @@ static NSString *const kLVMetalSource = @
 "            if (crossB) { if (rightB) weights.z += aB; else weights.w += aB; }\n"
 "        }\n"
 "    }\n"
-"    outWeights.write(min(weights, float4(0.45f)), gid);\n"
+"\n"
+"    // Diagonal L-corner anti-aliasing (45-degree stair-steps).\n"
+"    if (e.r > 0.5f && e.g > 0.5f) {\n"
+"        bool diagNE = (px + 1 < iw && py > 0) && (inEdges.read(uint2(px + 1, py - 1)).r > 0.5f || inEdges.read(uint2(px + 1, py - 1)).g > 0.5f);\n"
+"        bool diagSW = (px > 0 && py + 1 < ih) && (inEdges.read(uint2(px - 1, py + 1)).r > 0.5f || inEdges.read(uint2(px - 1, py + 1)).g > 0.5f);\n"
+"        bool diagNW = (px > 0 && py > 0) && (inEdges.read(uint2(px - 1, py - 1)).r > 0.5f || inEdges.read(uint2(px - 1, py - 1)).g > 0.5f);\n"
+"        bool diagSE = (px + 1 < iw && py + 1 < ih) && (inEdges.read(uint2(px + 1, py + 1)).r > 0.5f || inEdges.read(uint2(px + 1, py + 1)).g > 0.5f);\n"
+"        if (diagNE || diagSW) { weights.x += 0.22f; weights.z += 0.22f; }\n"
+"        if (diagNW || diagSE) { weights.y += 0.22f; weights.w += 0.22f; }\n"
+"    }\n"
+"    outWeights.write(min(weights, float4(0.68f)), gid);\n"
 "}\n"
 "\n"
 "kernel void smaa_blend(texture2d<float, access::read> inTex [[texture(0)]],\n"
@@ -428,53 +440,617 @@ static NSString *const kLVMetalSource = @
 "    outUV.write(float4(sum / wSum, 0, 1), gid);\n"
 "}\n"
 "\n"
-"inline float3 temporal_clamp_blend(float3 curr, float3 m1, float3 m2,\n"
-"                                   texture2d<float, access::read> texHist,\n"
-"                                   uint2 gid, constant LVColorParams &p) {\n"
+"kernel void fg_luma_down2_rgba(texture2d<float, access::sample> inTex [[texture(0)]],\n"
+"                               texture2d<float, access::write> outLuma [[texture(1)]],\n"
+"                               uint2 gid [[thread_position_in_grid]]) {\n"
+"    uint w = outLuma.get_width(), h = outLuma.get_height();\n"
+"    if (gid.x >= w || gid.y >= h) return;\n"
+"    constexpr sampler lin(coord::normalized, address::clamp_to_edge, filter::linear);\n"
+"    float2 uv = (float2(gid) * 2.0f + 1.0f) / float2(inTex.get_width(), inTex.get_height());\n"
+"    float3 c = clamp(inTex.sample(lin, uv).rgb, 0.0f, 1.0f);\n"
+"    outLuma.write(float4(smaa_luma(c), 0.0f, 0.0f, 1.0f), gid);\n"
+"}\n"
+"\n"
+"kernel void fg_luma_down2(texture2d<float, access::sample> inLuma [[texture(0)]],\n"
+"                          texture2d<float, access::write> outLuma [[texture(1)]],\n"
+"                          uint2 gid [[thread_position_in_grid]]) {\n"
+"    uint w = outLuma.get_width(), h = outLuma.get_height();\n"
+"    if (gid.x >= w || gid.y >= h) return;\n"
+"    constexpr sampler lin(coord::normalized, address::clamp_to_edge, filter::linear);\n"
+"    float2 uv = (float2(gid) * 2.0f + 1.0f) / float2(inLuma.get_width(), inLuma.get_height());\n"
+"    outLuma.write(float4(inLuma.sample(lin, uv).r, 0.0f, 0.0f, 1.0f), gid);\n"
+"}\n"
+"\n"
+"inline float3 luma_grad(texture2d<float, access::read> tex, int2 p, int2 dims) {\n"
+"    float l  = tex.read(uint2(clamp(p, int2(0), dims - 1))).r;\n"
+"    float lR = tex.read(uint2(clamp(p + int2( 1, 0), int2(0), dims - 1))).r;\n"
+"    float lL = tex.read(uint2(clamp(p + int2(-1, 0), int2(0), dims - 1))).r;\n"
+"    float lB = tex.read(uint2(clamp(p + int2( 0, 1), int2(0), dims - 1))).r;\n"
+"    float lT = tex.read(uint2(clamp(p + int2( 0,-1), int2(0), dims - 1))).r;\n"
+"    return float3(l, lR - lL, lB - lT);\n"
+"}\n"
+"\n"
+"kernel void fg_flow_coarse(texture2d<float, access::read> srcLuma [[texture(0)]],\n"
+"                           texture2d<float, access::read> dstLuma [[texture(1)]],\n"
+"                           texture2d<float, access::write> outFlow [[texture(2)]],\n"
+"                           uint2 gid [[thread_position_in_grid]]) {\n"
+"    uint w = outFlow.get_width(), h = outFlow.get_height();\n"
+"    if (gid.x >= w || gid.y >= h) return;\n"
+"    int2 dims = int2(w, h);\n"
+"    int2 c = int2(gid);\n"
+"    float3 patch[9];\n"
+"    float dstMean = 0.0f;\n"
+"    int k = 0;\n"
+"    for (int py = -1; py <= 1; py++) {\n"
+"        for (int px = -1; px <= 1; px++) {\n"
+"            float3 lg = luma_grad(dstLuma, c + int2(px, py), dims);\n"
+"            dstMean += lg.x;\n"
+"            patch[k++] = lg;\n"
+"        }\n"
+"    }\n"
+"    dstMean *= (1.0f / 9.0f);\n"
+"    int2 bestOff = int2(0);\n"
+"    float bestCost = 1e9f;\n"
+"    for (int dy = -6; dy <= 6; dy++) {\n"
+"        for (int dx = -6; dx <= 6; dx++) {\n"
+"            float3 sBuf[9];\n"
+"            float srcMean = 0.0f;\n"
+"            int idx = 0;\n"
+"            for (int py = -1; py <= 1; py++) {\n"
+"                for (int px = -1; px <= 1; px++) {\n"
+"                    float3 lg = luma_grad(srcLuma, c + int2(px + dx, py + dy), dims);\n"
+"                    srcMean += lg.x;\n"
+"                    sBuf[idx++] = lg;\n"
+"                }\n"
+"            }\n"
+"            srcMean *= (1.0f / 9.0f);\n"
+"            float sad = 0.0f;\n"
+"            for (int i = 0; i < 9; i++) {\n"
+"                float dl = abs((patch[i].x - dstMean) - (sBuf[i].x - srcMean));\n"
+"                float dg = abs(patch[i].y - sBuf[i].y) + abs(patch[i].z - sBuf[i].z);\n"
+"                sad += dl + 0.85f * dg;\n"
+"            }\n"
+"            float cost = sad + 0.004f * length(float2(dx, dy));\n"
+"            if (cost < bestCost) { bestCost = cost; bestOff = int2(dx, dy); }\n"
+"        }\n"
+"    }\n"
+"    outFlow.write(float4(float2(bestOff), 0.0f, 1.0f), gid);\n"
+"}\n"
+"\n"
+"kernel void fg_flow_refine(texture2d<float, access::read> srcLuma [[texture(0)]],\n"
+"                           texture2d<float, access::read> dstLuma [[texture(1)]],\n"
+"                           texture2d<float, access::sample> coarseFlow [[texture(2)]],\n"
+"                           texture2d<float, access::write> outFlow [[texture(3)]],\n"
+"                           uint2 gid [[thread_position_in_grid]]) {\n"
+"    uint w = outFlow.get_width(), h = outFlow.get_height();\n"
+"    if (gid.x >= w || gid.y >= h) return;\n"
+"    constexpr sampler lin(coord::normalized, address::clamp_to_edge, filter::linear);\n"
+"    float2 uv = (float2(gid) + 0.5f) / float2(w, h);\n"
+"    int2 init = int2(round(coarseFlow.sample(lin, uv).xy * 2.0f));\n"
+"    int2 dims = int2(w, h);\n"
+"    int2 c = int2(gid);\n"
+"    float3 patch[9];\n"
+"    float dstMean = 0.0f;\n"
+"    int k = 0;\n"
+"    for (int py = -1; py <= 1; py++) {\n"
+"        for (int px = -1; px <= 1; px++) {\n"
+"            float3 lg = luma_grad(dstLuma, c + int2(px, py), dims);\n"
+"            dstMean += lg.x;\n"
+"            patch[k++] = lg;\n"
+"        }\n"
+"    }\n"
+"    dstMean *= (1.0f / 9.0f);\n"
+"    float sadGrid[5][5];\n"
+"    int2 best = int2(0);\n"
+"    float bestCost = 1e9f;\n"
+"    for (int dy = -2; dy <= 2; dy++) {\n"
+"        for (int dx = -2; dx <= 2; dx++) {\n"
+"            int2 off = init + int2(dx, dy);\n"
+"            float3 sBuf[9];\n"
+"            float srcMean = 0.0f;\n"
+"            int idx = 0;\n"
+"            for (int py = -1; py <= 1; py++) {\n"
+"                for (int px = -1; px <= 1; px++) {\n"
+"                    float3 lg = luma_grad(srcLuma, c + int2(px, py) + off, dims);\n"
+"                    srcMean += lg.x;\n"
+"                    sBuf[idx++] = lg;\n"
+"                }\n"
+"            }\n"
+"            srcMean *= (1.0f / 9.0f);\n"
+"            float sad = 0.0f;\n"
+"            for (int i = 0; i < 9; i++) {\n"
+"                float dl = abs((patch[i].x - dstMean) - (sBuf[i].x - srcMean));\n"
+"                float dg = abs(patch[i].y - sBuf[i].y) + abs(patch[i].z - sBuf[i].z);\n"
+"                sad += dl + 0.85f * dg;\n"
+"            }\n"
+"            sadGrid[dy + 2][dx + 2] = sad;\n"
+"            float cost = sad + 0.008f * length(float2(dx, dy));\n"
+"            if (cost < bestCost) { bestCost = cost; best = int2(dx, dy); }\n"
+"        }\n"
+"    }\n"
+"    float2 sub = float2(0.0f);\n"
+"    int bx = best.x + 2, by = best.y + 2;\n"
+"    if (bx > 0 && bx < 4) {\n"
+"        float d = sadGrid[by][bx - 1] + sadGrid[by][bx + 1] - 2.0f * sadGrid[by][bx];\n"
+"        if (d > 1e-4f) sub.x = clamp(0.5f * (sadGrid[by][bx - 1] - sadGrid[by][bx + 1]) / d, -0.5f, 0.5f);\n"
+"    }\n"
+"    if (by > 0 && by < 4) {\n"
+"        float d = sadGrid[by - 1][bx] + sadGrid[by + 1][bx] - 2.0f * sadGrid[by][bx];\n"
+"        if (d > 1e-4f) sub.y = clamp(0.5f * (sadGrid[by - 1][bx] - sadGrid[by + 1][bx]) / d, -0.5f, 0.5f);\n"
+"    }\n"
+"    float2 flow = float2(init + best) + sub;\n"
+"    outFlow.write(float4(flow, 0.0f, 1.0f), gid);\n"
+"}\n"
+"\n"
+"kernel void fg_flow_refine_half(texture2d<float, access::read> srcLuma [[texture(0)]],\n"
+"                                texture2d<float, access::read> dstLuma [[texture(1)]],\n"
+"                                texture2d<float, access::sample> coarseFlow [[texture(2)]],\n"
+"                                texture2d<float, access::write> outFlow [[texture(3)]],\n"
+"                                uint2 gid [[thread_position_in_grid]]) {\n"
+"    uint w = outFlow.get_width(), h = outFlow.get_height();\n"
+"    if (gid.x >= w || gid.y >= h) return;\n"
+"    constexpr sampler lin(coord::normalized, address::clamp_to_edge, filter::linear);\n"
+"    float2 uv = (float2(gid) + 0.5f) / float2(w, h);\n"
+"    int2 init = int2(round(coarseFlow.sample(lin, uv).xy * 2.0f));\n"
+"    int2 dims = int2(w, h);\n"
+"    int2 c = int2(gid);\n"
+"    float3 patch[9];\n"
+"    float dstMean = 0.0f;\n"
+"    int k = 0;\n"
+"    for (int py = -1; py <= 1; py++) {\n"
+"        for (int px = -1; px <= 1; px++) {\n"
+"            float3 lg = luma_grad(dstLuma, c + int2(px, py), dims);\n"
+"            dstMean += lg.x;\n"
+"            patch[k++] = lg;\n"
+"        }\n"
+"    }\n"
+"    dstMean *= (1.0f / 9.0f);\n"
+"    float sadGrid[3][3];\n"
+"    int2 best = int2(0);\n"
+"    float bestCost = 1e9f;\n"
+"    for (int dy = -1; dy <= 1; dy++) {\n"
+"        for (int dx = -1; dx <= 1; dx++) {\n"
+"            int2 off = init + int2(dx, dy);\n"
+"            float3 sBuf[9];\n"
+"            float srcMean = 0.0f;\n"
+"            int idx = 0;\n"
+"            for (int py = -1; py <= 1; py++) {\n"
+"                for (int px = -1; px <= 1; px++) {\n"
+"                    float3 lg = luma_grad(srcLuma, c + int2(px, py) + off, dims);\n"
+"                    srcMean += lg.x;\n"
+"                    sBuf[idx++] = lg;\n"
+"                }\n"
+"            }\n"
+"            srcMean *= (1.0f / 9.0f);\n"
+"            float sad = 0.0f;\n"
+"            for (int i = 0; i < 9; i++) {\n"
+"                float dl = abs((patch[i].x - dstMean) - (sBuf[i].x - srcMean));\n"
+"                float dg = abs(patch[i].y - sBuf[i].y) + abs(patch[i].z - sBuf[i].z);\n"
+"                sad += dl + 0.85f * dg;\n"
+"            }\n"
+"            sadGrid[dy + 1][dx + 1] = sad;\n"
+"            float cost = sad + 0.010f * length(float2(dx, dy));\n"
+"            if (cost < bestCost) { bestCost = cost; best = int2(dx, dy); }\n"
+"        }\n"
+"    }\n"
+"    float2 sub = float2(0.0f);\n"
+"    if (best.x == 0) {\n"
+"        float d = sadGrid[best.y + 1][0] + sadGrid[best.y + 1][2] - 2.0f * sadGrid[best.y + 1][1];\n"
+"        if (d > 1e-4f) sub.x = clamp(0.5f * (sadGrid[best.y + 1][0] - sadGrid[best.y + 1][2]) / d, -0.5f, 0.5f);\n"
+"    }\n"
+"    if (best.y == 0) {\n"
+"        float d = sadGrid[0][best.x + 1] + sadGrid[2][best.x + 1] - 2.0f * sadGrid[1][best.x + 1];\n"
+"        if (d > 1e-4f) sub.y = clamp(0.5f * (sadGrid[0][best.x + 1] - sadGrid[2][best.x + 1]) / d, -0.5f, 0.5f);\n"
+"    }\n"
+"    outFlow.write(float4(float2(init + best) + sub, 0.0f, 1.0f), gid);\n"
+"}\n"
+"\n"
+"kernel void fg_flow_bilateral(texture2d<float, access::read> inFlow [[texture(0)]],\n"
+"                              texture2d<float, access::read> guideLuma [[texture(1)]],\n"
+"                              texture2d<float, access::write> outFlow [[texture(2)]],\n"
+"                              uint2 gid [[thread_position_in_grid]]) {\n"
+"    uint w = outFlow.get_width(), h = outFlow.get_height();\n"
+"    if (gid.x >= w || gid.y >= h) return;\n"
+"    int2 dims = int2(w, h);\n"
+"    int2 c = int2(gid);\n"
+"    float2 fc = inFlow.read(gid).xy;\n"
+"    float lc = guideLuma.read(gid).r;\n"
+"    float2 fN4 = float2(0.0f);\n"
+"    float wN4 = 0.0f;\n"
+"    const int2 n4[4] = { int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1) };\n"
+"    for (int i = 0; i < 4; i++) {\n"
+"        uint2 np = uint2(clamp(c + n4[i], int2(0), dims - 1));\n"
+"        float wl = exp(-abs(guideLuma.read(np).r - lc) * 26.0f);\n"
+"        fN4 += inFlow.read(np).xy * wl;\n"
+"        wN4 += wl;\n"
+"    }\n"
+"    if (wN4 > 0.25f) {\n"
+"        fN4 /= wN4;\n"
+"        if (length(fc - fN4) > 2.5f) fc = fN4;\n"
+"    }\n"
+"    float2 sum = float2(0.0f);\n"
+"    float wSum = 0.0f;\n"
+"    for (int dy = -1; dy <= 1; dy++) {\n"
+"        for (int dx = -1; dx <= 1; dx++) {\n"
+"            uint2 sp = uint2(clamp(c + int2(dx, dy), int2(0), dims - 1));\n"
+"            float2 fq = inFlow.read(sp).xy;\n"
+"            float lq = guideLuma.read(sp).r;\n"
+"            float ws = exp(-float(dx * dx + dy * dy) * 0.35f);\n"
+"            float wl = exp(-abs(lq - lc) * 28.0f);\n"
+"            float wf = exp(-length(fq - fc) * 0.55f);\n"
+"            float wt = ws * wl * wf;\n"
+"            sum += fq * wt;\n"
+"            wSum += wt;\n"
+"        }\n"
+"    }\n"
+"    outFlow.write(float4((wSum > 1e-5f) ? (sum / wSum) : fc, 0.0f, 1.0f), gid);\n"
+"}\n"
+"\n"
+"inline void veyra_sort2(thread float &a, thread float &b) { float lo = min(a, b); b = max(a, b); a = lo; }\n"
+"inline float veyra_median9(thread float v[9]) {\n"
+"    veyra_sort2(v[1], v[2]); veyra_sort2(v[4], v[5]); veyra_sort2(v[7], v[8]);\n"
+"    veyra_sort2(v[0], v[1]); veyra_sort2(v[3], v[4]); veyra_sort2(v[6], v[7]);\n"
+"    veyra_sort2(v[1], v[2]); veyra_sort2(v[4], v[5]); veyra_sort2(v[7], v[8]);\n"
+"    veyra_sort2(v[0], v[3]); veyra_sort2(v[5], v[8]); veyra_sort2(v[4], v[7]);\n"
+"    veyra_sort2(v[3], v[6]); veyra_sort2(v[1], v[4]); veyra_sort2(v[2], v[5]);\n"
+"    veyra_sort2(v[4], v[7]); veyra_sort2(v[4], v[2]); veyra_sort2(v[6], v[4]);\n"
+"    veyra_sort2(v[4], v[2]);\n"
+"    return v[4];\n"
+"}\n"
+"\n"
+"kernel void fg_flow_median(texture2d<float, access::read> inFlow [[texture(0)]],\n"
+"                           texture2d<float, access::write> outFlow [[texture(1)]],\n"
+"                           uint2 gid [[thread_position_in_grid]]) {\n"
+"    uint w = outFlow.get_width(), h = outFlow.get_height();\n"
+"    if (gid.x >= w || gid.y >= h) return;\n"
+"    int2 dims = int2(w, h);\n"
+"    int2 c = int2(gid);\n"
+"    float vx[9], vy[9];\n"
+"    int k = 0;\n"
+"    for (int dy = -1; dy <= 1; dy++) {\n"
+"        for (int dx = -1; dx <= 1; dx++) {\n"
+"            float2 v = inFlow.read(uint2(clamp(c + int2(dx, dy), int2(0), dims - 1))).xy;\n"
+"            vx[k] = v.x;\n"
+"            vy[k] = v.y;\n"
+"            k++;\n"
+"        }\n"
+"    }\n"
+"    outFlow.write(float4(veyra_median9(vx), veyra_median9(vy), 0.0f, 1.0f), gid);\n"
+"}\n"
+"\n"
+"// Port of Likely7/Veyra-NRVideo/shaders/FlowRefine.hlsl\n"
+"kernel void fg_veyra_flow_refine(texture2d<float, access::read> rawFlow [[texture(0)]],\n"
+"                                 texture2d<float, access::read> prevLuma [[texture(1)]],\n"
+"                                 texture2d<float, access::read> currLuma [[texture(2)]],\n"
+"                                 texture2d<float, access::read> reverseFlow [[texture(3)]],\n"
+"                                 texture2d<float, access::write> refined [[texture(4)]],\n"
+"                                 uint2 gid [[thread_position_in_grid]]) {\n"
+"    uint flowW = refined.get_width(), flowH = refined.get_height();\n"
+"    if (gid.x >= flowW || gid.y >= flowH) return;\n"
+"    int2 limit = int2(flowW - 1u, flowH - 1u);\n"
+"    int2 cellLimit = int2(rawFlow.get_width() - 1u, rawFlow.get_height() - 1u);\n"
+"    int2 p = int2(gid);\n"
+"    float current[9];\n"
+"    for (int dy = 0; dy < 3; dy++) {\n"
+"        for (int dx = 0; dx < 3; dx++) {\n"
+"            current[dy * 3 + dx] = currLuma.read(uint2(clamp(p + int2(dx - 1, dy - 1), int2(0), limit))).r;\n"
+"        }\n"
+"    }\n"
+"    int2 cell = p / 2;\n"
+"    float2 rawCand[9];\n"
+"    for (int k = 0; k < 9; k++) {\n"
+"        int2 off = int2(k % 3 - 1, k / 3 - 1);\n"
+"        rawCand[k] = rawFlow.read(uint2(clamp(cell + off, int2(0), cellLimit))).xy * 2.0f;\n"
+"    }\n"
+"    float tieBias = 0.004f;\n"
+"    float2 best = rawCand[4];\n"
+"    float bestCost = 0.0f;\n"
+"    {\n"
+"        int2 q = p + int2(round(best));\n"
+"        for (int j = 0; j < 9; j++) {\n"
+"            bestCost += abs(current[j] - prevLuma.read(uint2(clamp(q + int2(j % 3 - 1, j / 3 - 1), int2(0), limit))).r);\n"
+"        }\n"
+"        bestCost /= 9.0f;\n"
+"    }\n"
+"    for (int k = 0; k < 9; k++) {\n"
+"        if (k == 4) continue;\n"
+"        float2 v = rawCand[k];\n"
+"        bool dup = all(abs(v - rawCand[4]) < 0.05f);\n"
+"        for (int s = 0; s < k && !dup; s++) {\n"
+"            if (s != 4 && all(abs(v - rawCand[s]) < 0.05f)) dup = true;\n"
+"        }\n"
+"        if (dup) continue;\n"
+"        int2 q = p + int2(round(v));\n"
+"        float cost = 0.0f;\n"
+"        for (int j = 0; j < 9; j++) {\n"
+"            cost += abs(current[j] - prevLuma.read(uint2(clamp(q + int2(j % 3 - 1, j / 3 - 1), int2(0), limit))).r);\n"
+"        }\n"
+"        cost = cost / 9.0f + tieBias;\n"
+"        if (cost < bestCost) { bestCost = cost; best = v; }\n"
+"    }\n"
+"    float vx[9], vy[9];\n"
+"    for (int m = 0; m < 9; m++) { vx[m] = rawCand[m].x; vy[m] = rawCand[m].y; }\n"
+"    float2 med = float2(veyra_median9(vx), veyra_median9(vy));\n"
+"    if (any(abs(med - best) >= 0.5f)) {\n"
+"        int2 q = p + int2(round(med));\n"
+"        float cost = 0.0f;\n"
+"        for (int j = 0; j < 9; j++) {\n"
+"            cost += abs(current[j] - prevLuma.read(uint2(clamp(q + int2(j % 3 - 1, j / 3 - 1), int2(0), limit))).r);\n"
+"        }\n"
+"        cost = cost / 9.0f + tieBias;\n"
+"        if (cost < bestCost) { bestCost = cost; best = med; }\n"
+"    }\n"
+"    int2 back = clamp(int2(floor((float2(p) + 0.5f + best) * 0.5f)), int2(0), cellLimit);\n"
+"    float disagreement = length(best + reverseFlow.read(uint2(back)).xy * 2.0f);\n"
+"    refined.write(float4(best, bestCost, disagreement), gid);\n"
+"}\n"
+"\n"
+"// Port of Likely7/Veyra-NRVideo/shaders/FlowFill.hlsl\n"
+"kernel void fg_veyra_flow_fill(texture2d<float, access::read> refined [[texture(0)]],\n"
+"                               texture2d<float, access::sample> currColor [[texture(1)]],\n"
+"                               texture2d<float, access::write> outFlow [[texture(2)]],\n"
+"                               uint2 gid [[thread_position_in_grid]]) {\n"
+"    uint flowW = outFlow.get_width(), flowH = outFlow.get_height();\n"
+"    if (gid.x >= flowW || gid.y >= flowH) return;\n"
+"    int2 p = int2(gid);\n"
+"    float4 own = refined.read(gid);\n"
+"    const float threshold = 0.045f;\n"
+"    const float consistencyThreshold = 2.0f;\n"
+"    const float sourceThreshold = 1.0f;\n"
+"    const float distanceWeight = 0.008f;\n"
+"    bool needFill = (own.z > threshold || own.w > consistencyThreshold);\n"
+"    if (!needFill) { outFlow.write(float4(own.xy, 0.0f, 1.0f), gid); return; }\n"
+"\n"
+"    constexpr sampler lin(coord::normalized, address::clamp_to_edge, filter::linear);\n"
+"    float2 invFlow = 1.0f / float2(flowW, flowH);\n"
+"    float3 colour = clamp(currColor.sample(lin, (float2(p) + 0.5f) * invFlow).rgb, 0.0f, 1.0f);\n"
+"    const int2 kDirs[8] = { int2(1,0), int2(-1,0), int2(0,1), int2(0,-1), int2(1,1), int2(-1,1), int2(1,-1), int2(-1,-1) };\n"
+"    const int kRadii[9] = { 2, 4, 8, 12, 16, 24, 32, 48, 64 };\n"
+"    float bestScore = 1e9f;\n"
+"    float2 vec = own.xy;\n"
+"    for (int r = 0; r < 9; r++) {\n"
+"        float radiusPenalty = distanceWeight * float(kRadii[r]);\n"
+"        if (radiusPenalty >= bestScore) break;\n"
+"        for (int d = 0; d < 8; d++) {\n"
+"            int2 q = p + kDirs[d] * kRadii[r];\n"
+"            if (q.x < 0 || q.y < 0 || q.x >= int(flowW) || q.y >= int(flowH)) continue;\n"
+"            float4 cand = refined.read(uint2(q));\n"
+"            if (cand.z > threshold || cand.w > sourceThreshold) continue;\n"
+"            float3 cQ = clamp(currColor.sample(lin, (float2(q) + 0.5f) * invFlow).rgb, 0.0f, 1.0f);\n"
+"            float score = dot(abs(cQ - colour), float3(1.0f)) + radiusPenalty;\n"
+"            if (score < bestScore) { bestScore = score; vec = cand.xy; }\n"
+"        }\n"
+"    }\n"
+"    outFlow.write(float4(vec, 0.0f, 1.0f), gid);\n"
+"}\n"
+"\n"
+"kernel void fg_ui_mask(texture2d<float, access::read> prevLuma [[texture(0)]],\n"
+"                       texture2d<float, access::read> currLuma [[texture(1)]],\n"
+"                       texture2d<float, access::read> fwdFlow [[texture(2)]],\n"
+"                       texture2d<float, access::read> prevMask [[texture(3)]],\n"
+"                       texture2d<float, access::write> outMask [[texture(4)]],\n"
+"                       uint2 gid [[thread_position_in_grid]]) {\n"
+"    uint w = outMask.get_width(), h = outMask.get_height();\n"
+"    if (gid.x >= w || gid.y >= h) return;\n"
+"    int2 dims = int2(w, h);\n"
+"    int2 c = int2(gid);\n"
+"    float dLocal = 0.0f;\n"
+"    for (int dy = -1; dy <= 1; dy++) {\n"
+"        for (int dx = -1; dx <= 1; dx++) {\n"
+"            uint2 sp = uint2(clamp(c + int2(dx, dy), int2(0), dims - 1));\n"
+"            dLocal = max(dLocal, abs(currLuma.read(sp).r - prevLuma.read(sp).r));\n"
+"        }\n"
+"    }\n"
+"    float fNeigh = 0.0f;\n"
+"    for (int dy = -4; dy <= 4; dy += 2) {\n"
+"        for (int dx = -4; dx <= 4; dx += 2) {\n"
+"            uint2 sp = uint2(clamp(c + int2(dx, dy), int2(0), dims - 1));\n"
+"            fNeigh = max(fNeigh, length(fwdFlow.read(sp).xy));\n"
+"        }\n"
+"    }\n"
+"    float prevConf = prevMask.read(gid).r;\n"
+"    float conf = prevConf;\n"
+"    if (dLocal < 0.032f && fNeigh > 0.75f) {\n"
+"        conf = min(1.0f, prevConf + 0.35f);\n"
+"    } else if (dLocal < 0.025f) {\n"
+"        conf = prevConf * 0.92f;\n"
+"    } else {\n"
+"        conf = max(0.0f, prevConf - 0.35f);\n"
+"    }\n"
+"    outMask.write(float4(conf, 0.0f, 0.0f, 1.0f), gid);\n"
+"}\n"
+"\n"
+"kernel void fg_warp_rgba16f(texture2d<float, access::sample> prevTex [[texture(0)]],\n"
+"                            texture2d<float, access::sample> currTex [[texture(1)]],\n"
+"                            texture2d<float, access::sample> fwdFlow [[texture(2)]],\n"
+"                            texture2d<float, access::sample> bwdFlow [[texture(3)]],\n"
+"                            texture2d<float, access::sample> uiMask [[texture(4)]],\n"
+"                            texture2d<float, access::write> outTex [[texture(5)]],\n"
+"                            uint2 gid [[thread_position_in_grid]]) {\n"
+"    uint w = outTex.get_width(), h = outTex.get_height();\n"
+"    if (gid.x >= w || gid.y >= h) return;\n"
+"    constexpr sampler lin(coord::normalized, address::clamp_to_edge, filter::linear);\n"
+"    float2 fdims = float2(w, h);\n"
+"    float2 invDims = 1.0f / fdims;\n"
+"    float2 uv = (float2(gid) + 0.5f) * invDims;\n"
+"    float3 cPrev0 = clamp(prevTex.sample(lin, uv).rgb, 0.0f, 1.0f);\n"
+"    float3 cCurr0 = clamp(currTex.sample(lin, uv).rgb, 0.0f, 1.0f);\n"
+"\n"
+"    // Preserve static HUD, menus, text, and crosshairs (+ 1.5px fringe) completely untouched.\n"
+"    float maxUi = uiMask.sample(lin, uv).r;\n"
+"    maxUi = max(maxUi, uiMask.sample(lin, uv + float2( 1.5f,  0.0f) * invDims).r);\n"
+"    maxUi = max(maxUi, uiMask.sample(lin, uv + float2(-1.5f,  0.0f) * invDims).r);\n"
+"    maxUi = max(maxUi, uiMask.sample(lin, uv + float2( 0.0f,  1.5f) * invDims).r);\n"
+"    maxUi = max(maxUi, uiMask.sample(lin, uv + float2( 0.0f, -1.5f) * invDims).r);\n"
+"    if (maxUi > 0.45f) {\n"
+"        outTex.write(float4(cCurr0, 1.0f), gid);\n"
+"        return;\n"
+"    }\n"
+"\n"
+"    float2 fwd0 = fwdFlow.sample(lin, uv).xy * 2.0f;\n"
+"    float2 bwd0 = bwdFlow.sample(lin, uv).xy * 2.0f;\n"
+"    float fLen = length(fwd0);\n"
+"    float bLen = length(bwd0);\n"
+"    if (fLen < 0.35f && bLen < 0.35f) {\n"
+"        outTex.write(float4(cCurr0, 1.0f), gid);\n"
+"        return;\n"
+"    }\n"
+"    if (fLen > 160.0f) fwd0 *= (160.0f / fLen);\n"
+"    if (bLen > 160.0f) bwd0 *= (160.0f / bLen);\n"
+"\n"
+"    float2 pos = float2(gid) + 0.5f;\n"
+"    float2 v0 = 0.5f * (fwd0 - bwd0);\n"
+"    float2 v1 = fwd0;\n"
+"    float2 v2 = -bwd0;\n"
+"    float2 v3 = fwdFlow.sample(lin, (pos - 0.5f * fwd0) * invDims).xy * 2.0f;\n"
+"    float v3Len = length(v3);\n"
+"    if (v3Len > 160.0f) v3 *= (160.0f / v3Len);\n"
+"    float2 v4 = -bwdFlow.sample(lin, (pos - 0.5f * bwd0) * invDims).xy * 2.0f;\n"
+"    float v4Len = length(v4);\n"
+"    if (v4Len > 160.0f) v4 *= (160.0f / v4Len);\n"
+"\n"
+"    float2 cands[5] = { v0, v1, v2, v3, v4 };\n"
+"    float3 bestP = cPrev0, bestC = cCurr0;\n"
+"    float2 bestV = v0;\n"
+"    float bestErr = 1e9f;\n"
+"    for (int i = 0; i < 5; i++) {\n"
+"        float2 vi = cands[i];\n"
+"        float3 pI = clamp(prevTex.sample(lin, (pos + 0.5f * vi) * invDims).rgb, 0.0f, 1.0f);\n"
+"        float3 cI = clamp(currTex.sample(lin, (pos - 0.5f * vi) * invDims).rgb, 0.0f, 1.0f);\n"
+"        float err = length(pI - cI) + 0.0012f * length(vi);\n"
+"        if (err < bestErr) {\n"
+"            bestErr = err;\n"
+"            bestP = pI;\n"
+"            bestC = cI;\n"
+"            bestV = vi;\n"
+"        }\n"
+"    }\n"
+"\n"
+"    float fbErr = length(fwd0 + bwd0);\n"
+"    float matchTrust = (1.0f - smoothstep(0.08f, 0.24f, bestErr)) * (1.0f - smoothstep(3.0f, 8.0f, fbErr));\n"
+"    float3 matchedRgb = mix(bestP, bestC, 0.5f);\n"
+"    float2 pPos = pos + 0.5f * bestV;\n"
+"    float2 cPos = pos - 0.5f * bestV;\n"
+"    bool prevOob = (pPos.x < 0.0f || pPos.y < 0.0f || pPos.x > fdims.x || pPos.y > fdims.y);\n"
+"    bool currOob = (cPos.x < 0.0f || cPos.y < 0.0f || cPos.x > fdims.x || cPos.y > fdims.y);\n"
+"    if (prevOob && !currOob) { matchedRgb = bestC; matchTrust = 1.0f; }\n"
+"    else if (currOob && !prevOob) { matchedRgb = bestP; matchTrust = 1.0f; }\n"
+"    else if (prevOob && currOob) { matchedRgb = cCurr0; matchTrust = 0.0f; }\n"
+"\n"
+"    bool useCurrSide = (fLen <= bLen);\n"
+"    float2 vBg = useCurrSide ? fwd0 : -bwd0;\n"
+"    float3 disoccRgb = useCurrSide\n"
+"        ? clamp(currTex.sample(lin, (pos - 0.5f * vBg) * invDims).rgb, 0.0f, 1.0f)\n"
+"        : clamp(prevTex.sample(lin, (pos + 0.5f * vBg) * invDims).rgb, 0.0f, 1.0f);\n"
+"    float3 outRgb = mix(disoccRgb, matchedRgb, matchTrust);\n"
+"\n"
+"    // Port of Veyra VfgAmdFinalMerge.hlsl Outer-Border Soft Envelope Guard\n"
+"    uint distX = min(gid.x, w - 1u - gid.x);\n"
+"    uint distY = min(gid.y, h - 1u - gid.y);\n"
+"    uint marginX = min(max(48u, w / 32u), w / 6u);\n"
+"    uint marginY = min(max(48u, h / 20u), h / 6u);\n"
+"    if (distX < marginX || distY < marginY) {\n"
+"        float rOff = float(clamp(int(min(w, h) / 360u), 2, 6));\n"
+"        float3 pL = clamp(prevTex.sample(lin, uv + float2(-rOff, 0.0f) * invDims).rgb, 0.0f, 1.0f);\n"
+"        float3 pR = clamp(prevTex.sample(lin, uv + float2( rOff, 0.0f) * invDims).rgb, 0.0f, 1.0f);\n"
+"        float3 pU = clamp(prevTex.sample(lin, uv + float2(0.0f, -rOff) * invDims).rgb, 0.0f, 1.0f);\n"
+"        float3 pD = clamp(prevTex.sample(lin, uv + float2(0.0f,  rOff) * invDims).rgb, 0.0f, 1.0f);\n"
+"        float3 qL = clamp(currTex.sample(lin, uv + float2(-rOff, 0.0f) * invDims).rgb, 0.0f, 1.0f);\n"
+"        float3 qR = clamp(currTex.sample(lin, uv + float2( rOff, 0.0f) * invDims).rgb, 0.0f, 1.0f);\n"
+"        float3 qU = clamp(currTex.sample(lin, uv + float2(0.0f, -rOff) * invDims).rgb, 0.0f, 1.0f);\n"
+"        float3 qD = clamp(currTex.sample(lin, uv + float2(0.0f,  rOff) * invDims).rgb, 0.0f, 1.0f);\n"
+"        float3 envMin = min(min(min(cPrev0, cCurr0), min(pL, pR)), min(min(pU, pD), min(min(qL, qR), min(qU, qD))));\n"
+"        float3 envMax = max(max(max(cPrev0, cCurr0), max(pL, pR)), max(max(pU, pD), max(max(qL, qR), max(qU, qD))));\n"
+"        float edgeProx = max(1.0f - smoothstep(float(marginX) * 0.65f, float(marginX), float(distX)),\n"
+"                             1.0f - smoothstep(float(marginY) * 0.65f, float(marginY), float(distY)));\n"
+"        float borderW = edgeProx * max(1.0f - matchTrust, smoothstep(1.5f, 4.5f, fbErr));\n"
+"        outRgb = mix(outRgb, clamp(outRgb, envMin - (1.5f / 255.0f), envMax + (1.5f / 255.0f)), borderW);\n"
+"    }\n"
+"    outTex.write(float4(clamp(outRgb, 0.0f, 1.0f), 1.0f), gid);\n"
+"}\n"
+"\n"
+"kernel void estimate_motion_4x(texture2d<float, access::read> currTex [[texture(0)]],\n"
+"                               texture2d<float, access::read> prevTex [[texture(1)]],\n"
+"                               texture2d<float, access::write> outMotion [[texture(2)]],\n"
+"                               uint2 gid [[thread_position_in_grid]]) {\n"
+"    uint mw = outMotion.get_width(), mh = outMotion.get_height();\n"
+"    if (gid.x >= mw || gid.y >= mh) return;\n"
+"    int2 dims = int2(currTex.get_width(), currTex.get_height());\n"
+"    int2 c = int2(gid) * 4 + int2(2);\n"
+"    float patchL[9];\n"
+"    int idx = 0;\n"
+"    for (int py = -2; py <= 2; py += 2) {\n"
+"        for (int px = -2; px <= 2; px += 2) {\n"
+"            int2 sp = clamp(c + int2(px, py), int2(0), dims - 1);\n"
+"            patchL[idx++] = smaa_luma(currTex.read(uint2(sp)).rgb);\n"
+"        }\n"
+"    }\n"
+"    int2 bestOff = int2(0);\n"
+"    float bestSAD = 1e9f;\n"
+"    for (int dy = -12; dy <= 12; dy += 4) {\n"
+"        for (int dx = -12; dx <= 12; dx += 4) {\n"
+"            float sad = 0.0f;\n"
+"            int k = 0;\n"
+"            for (int py = -2; py <= 2; py += 2) {\n"
+"                for (int px = -2; px <= 2; px += 2) {\n"
+"                    int2 sp = clamp(c + int2(px + dx, py + dy), int2(0), dims - 1);\n"
+"                    sad += abs(patchL[k++] - smaa_luma(prevTex.read(uint2(sp)).rgb));\n"
+"                }\n"
+"            }\n"
+"            if (sad < bestSAD) { bestSAD = sad; bestOff = int2(dx, dy); }\n"
+"        }\n"
+"    }\n"
+"    int2 fineOff = bestOff;\n"
+"    float fineSAD = bestSAD;\n"
+"    for (int dy = -2; dy <= 2; dy++) {\n"
+"        for (int dx = -2; dx <= 2; dx++) {\n"
+"            int2 off = bestOff + int2(dx, dy);\n"
+"            float sad = 0.0f;\n"
+"            int k = 0;\n"
+"            for (int py = -2; py <= 2; py += 2) {\n"
+"                for (int px = -2; px <= 2; px += 2) {\n"
+"                    int2 sp = clamp(c + int2(px, py) + off, int2(0), dims - 1);\n"
+"                    sad += abs(patchL[k++] - smaa_luma(prevTex.read(uint2(sp)).rgb));\n"
+"                }\n"
+"            }\n"
+"            if (sad < fineSAD) { fineSAD = sad; fineOff = off; }\n"
+"        }\n"
+"    }\n"
+"    float2 mv = (fineSAD <= 0.18f * 9.0f) ? float2(fineOff) : float2(0.0f);\n"
+"    outMotion.write(float4(mv, 0.0f, 1.0f), gid);\n"
+"}\n"
+"\n"
+"inline float3 temporal_clamp_blend_mv(float3 curr, float3 m1, float3 m2,\n"
+"                                      texture2d<float, access::sample> texHist,\n"
+"                                      texture2d<float, access::sample> texMotion,\n"
+"                                      uint2 gid, uint2 dims, constant LVColorParams &p) {\n"
 "    if (!p.hasHistory) return curr;\n"
-"    float3 histRgb = texHist.read(gid).rgb;\n"
+"    constexpr sampler lin(coord::normalized, address::clamp_to_edge, filter::linear);\n"
+"    float2 uv = (float2(gid) + 0.5f) / float2(dims);\n"
+"    float2 mv = p.strongAA ? texMotion.sample(lin, uv).xy : float2(0.0f);\n"
+"    float2 histUv = (float2(gid) + 0.5f + mv) / float2(dims);\n"
+"    if (any(histUv < 0.0f) || any(histUv > 1.0f)) return curr;\n"
+"    float3 histRgb = clamp(texHist.sample(lin, histUv).rgb, 0.0f, 1.0f);\n"
 "    float3 currYcc = rgb_to_ycocg(curr);\n"
 "    float3 histYcc = rgb_to_ycocg(histRgb);\n"
 "    float3 var = max(float3(0.0f), m2 - m1 * m1);\n"
 "    float3 sigma = sqrt(var);\n"
 "    float3 d = abs(currYcc - histYcc);\n"
 "    float motion = smoothstep(0.010f, 0.085f, max(d.x, max(d.y, d.z)));\n"
-"    float gamma = mix(1.18f, 0.65f, motion);\n"
+"    float gamma = p.strongAA ? mix(1.35f, 0.75f, motion) : mix(1.18f, 0.65f, motion);\n"
 "    float3 minBox = m1 - gamma * sigma;\n"
 "    float3 maxBox = m1 + gamma * sigma;\n"
 "    float3 clampedHist = clamp(histYcc, minBox, maxBox);\n"
-"    float alpha = mix(0.24f, 0.0f, motion);\n"
+"    float maxAlpha = p.strongAA ? 0.56f : 0.24f;\n"
+"    float minAlpha = p.strongAA ? 0.05f : 0.0f;\n"
+"    float alpha = mix(maxAlpha, minAlpha, motion);\n"
 "    return ycocg_to_rgb(mix(currYcc, clampedHist, alpha));\n"
 "}\n"
 "\n"
-"kernel void ultra_taa_nv12_1080p(texture2d<float, access::read> texY [[texture(0)]],\n"
-"                                 texture2d<float, access::read> texUV [[texture(1)]],\n"
-"                                 texture2d<float, access::read> texHist [[texture(2)]],\n"
-"                                 texture2d<float, access::write> outHist [[texture(3)]],\n"
-"                                 constant LVColorParams &p [[buffer(0)]],\n"
-"                                 uint2 gid [[thread_position_in_grid]]) {\n"
-"    uint w = outHist.get_width(), h = outHist.get_height();\n"
-"    if (gid.x >= w || gid.y >= h) return;\n"
-"    int2 ySize = int2(texY.get_width(), texY.get_height());\n"
-"    int2 uvSize = int2(texUV.get_width(), texUV.get_height());\n"
-"    float3 curr = float3(0.0f), m1 = float3(0.0f), m2 = float3(0.0f);\n"
-"    for (int dy = -1; dy <= 1; dy++) {\n"
-"        for (int dx = -1; dx <= 1; dx++) {\n"
-"            float3 s = sample_nv12_guided(texY, texUV, int2(gid) + int2(dx, dy), ySize, uvSize, p);\n"
-"            if (dx == 0 && dy == 0) curr = s;\n"
-"            float3 ycc = rgb_to_ycocg(s);\n"
-"            m1 += ycc;\n"
-"            m2 += ycc * ycc;\n"
-"        }\n"
-"    }\n"
-"    m1 /= 9.0f; m2 /= 9.0f;\n"
-"    float3 res = temporal_clamp_blend(curr, m1, m2, texHist, gid, p);\n"
-"    outHist.write(float4(res, 1.0f), gid);\n"
-"}\n"
-"\n"
 "kernel void ultra_taa_rgba_1080p(texture2d<float, access::read> inTex [[texture(0)]],\n"
-"                                 texture2d<float, access::read> texHist [[texture(1)]],\n"
+"                                 texture2d<float, access::sample> texHist [[texture(1)]],\n"
 "                                 texture2d<float, access::write> outHist [[texture(2)]],\n"
+"                                 texture2d<float, access::sample> texMotion [[texture(3)]],\n"
 "                                 constant LVColorParams &p [[buffer(0)]],\n"
 "                                 uint2 gid [[thread_position_in_grid]]) {\n"
 "    uint w = outHist.get_width(), h = outHist.get_height();\n"
@@ -492,7 +1068,7 @@ static NSString *const kLVMetalSource = @
 "        }\n"
 "    }\n"
 "    m1 /= 9.0f; m2 /= 9.0f;\n"
-"    float3 res = temporal_clamp_blend(curr, m1, m2, texHist, gid, p);\n"
+"    float3 res = temporal_clamp_blend_mv(curr, m1, m2, texHist, texMotion, gid, uint2(w, h), p);\n"
 "    outHist.write(float4(res, 1.0f), gid);\n"
 "}\n"
 "\n"
@@ -517,9 +1093,10 @@ static NSString *const kLVMetalSource = @
 "    float3 hitMin = mn / max(4.0f * mx4, float3(1e-5f));\n"
 "    float3 hitMax = (1.0f - mx) / min(4.0f * mn4 - 4.0f, float3(-1e-5f));\n"
 "    float3 lobeRGB = max(-hitMin, hitMax);\n"
-"    float lobe = clamp(max(lobeRGB.r, max(lobeRGB.g, lobeRGB.b)), -0.18f, 0.0f);\n"
+"    float lobe = clamp(max(lobeRGB.r, max(lobeRGB.g, lobeRGB.b)), p.strongAA ? -0.22f : -0.18f, 0.0f);\n"
 "    float contrast = max(mx.r - mn.r, max(mx.g - mn.g, mx.b - mn.b));\n"
-"    float rcasSharpness = 0.18f * (1.0f - smoothstep(0.30f, 0.70f, contrast));\n"
+"    float baseSharp = p.strongAA ? 0.26f : 0.18f;\n"
+"    float rcasSharpness = baseSharp * (1.0f - smoothstep(0.30f, 0.72f, contrast));\n"
 "    float wTap = lobe * rcasSharpness;\n"
 "    float3 sharpened = clamp((c + wTap * (n + s + e + we)) / (1.0f + 4.0f * wTap), 0.0f, 1.0f);\n"
 "    if (p.oledColors) sharpened = apply_oled_grade(sharpened);\n"
@@ -612,11 +1189,23 @@ static NSString *const kLVMetalSource = @
 
     id<MTLComputePipelineState> _psoNV12ToRGBA;
     id<MTLComputePipelineState> _psoRGBAToRGBA;
+    id<MTLComputePipelineState> _psoFGLumaDown2RGBA;
+    id<MTLComputePipelineState> _psoFGLumaDown2;
+    id<MTLComputePipelineState> _psoFGFlowCoarse;
+    id<MTLComputePipelineState> _psoFGFlowRefine;
+    id<MTLComputePipelineState> _psoFGFlowRefineHalf;
+    id<MTLComputePipelineState> _psoFGFlowMedian;
+    id<MTLComputePipelineState> _psoFGFlowBilateral;
+    id<MTLComputePipelineState> _psoFGVeyraRefine;
+    id<MTLComputePipelineState> _psoFGVeyraFill;
+    id<MTLComputePipelineState> _psoFGUiMask;
+    id<MTLComputePipelineState> _psoFGWarp;
     id<MTLComputePipelineState> _psoPrecleanY;
     id<MTLComputePipelineState> _psoPrecleanUV;
     id<MTLComputePipelineState> _psoSMAAEdges;
     id<MTLComputePipelineState> _psoSMAAWeights;
     id<MTLComputePipelineState> _psoSMAABlend;
+    id<MTLComputePipelineState> _psoMotion4x;
     id<MTLComputePipelineState> _psoUltraTAARGBA;
     id<MTLComputePipelineState> _psoUltraRCAS;
     id<MTLComputePipelineState> _psoPresent;
@@ -625,7 +1214,27 @@ static NSString *const kLVMetalSource = @
     id<MTLTexture> _frame1080;
     id<MTLTexture> _ultraY, _ultraUV, _ultra1080;
     id<MTLTexture> _smaaSrcTex, _smaaEdgesTex, _smaaWeightsTex;
+    id<MTLTexture> _motionTex;
     id<MTLTexture> _historyTex[2];
+
+    // 100% GPU Metal 5-level Zero-Mean Edge-Aegis Optical Flow + UI Mask + Warp FG 2x (Key 5)
+    id<MTLTexture> _fgTex[2];
+    id<MTLTexture> _fgLuma[2][5];
+    id<MTLTexture> _fgFlowFwd[5];
+    id<MTLTexture> _fgFlowBwd[5];
+    id<MTLTexture> _fgFlowTmp[5];
+    id<MTLTexture> _fgUiMask[2];
+    id<MTLTexture> _fgRefinedTex;
+    id<MTLTexture> _fgMidTex;
+    int _fgIdx;
+    int _fgMaskIdx;
+    BOOL _fgHasPrev;
+    int _fgWidth, _fgHeight;
+    double _fgPrevArrival;
+    double _fgAvgDt;
+    uint64_t _fgPrevPts;
+    NSUInteger _fgPrevGen;
+    dispatch_source_t _fgTimer;
     int _ultraOutW, _ultraOutH;
     NSUInteger _historyIdx;
     BOOL _historyValid;
@@ -658,7 +1267,7 @@ static NSString *const kLVMetalSource = @
     NSUInteger _snapSkipped, _snapCount;
 }
 
-@synthesize mode=_mode, oledColors=_oledColors, smaaEnabled=_smaaEnabled, generation=_generation;
+@synthesize mode=_mode, oledColors=_oledColors, smaaEnabled=_smaaEnabled, frameGenEnabled=_frameGenEnabled, generation=_generation;
 
 + (NSArray<NSString *> *)modeNames {
     return @[
@@ -674,6 +1283,10 @@ static NSString *const kLVMetalSource = @
 }
 
 + (NSString *)modeSubtitle:(NSInteger)mode oled:(BOOL)oled smaa:(BOOL)smaa {
+    return [self modeSubtitle:mode oled:oled smaa:smaa frameGen:NO];
+}
+
++ (NSString *)modeSubtitle:(NSInteger)mode oled:(BOOL)oled smaa:(BOOL)smaa frameGen:(BOOL)frameGen {
     NSString *base;
     switch (mode) {
         case LVUpscaleModeNative:
@@ -682,11 +1295,13 @@ static NSString *const kLVMetalSource = @
         case LVUpscaleModeUltraM4:
         default:
             base = smaa
-                ? @"16-bit + De-band + SMAA + MetalFX Spatial + RCAS"
+                ? @"16-bit + De-band + TAA + SMAA + MetalFX + RCAS"
                 : @"16-bit + De-band + MetalFX Spatial + RCAS";
             break;
     }
-    return oled ? [base stringByAppendingString:@" · OLED Цвета"] : base;
+    if (oled) base = [base stringByAppendingString:@" · OLED Цвета"];
+    if (frameGen) base = [base stringByAppendingString:@" · FrameGen 2×"];
+    return base;
 }
 
 - (id<MTLComputePipelineState>)makePSO:(id<MTLLibrary>)lib name:(NSString *)name {
@@ -743,11 +1358,23 @@ static NSString *const kLVMetalSource = @
             if (lib) {
                 _psoNV12ToRGBA = [self makePSO:lib name:@"nv12_to_rgba"];
                 _psoRGBAToRGBA = [self makePSO:lib name:@"rgba_to_rgba"];
+                _psoFGLumaDown2RGBA = [self makePSO:lib name:@"fg_luma_down2_rgba"];
+                _psoFGLumaDown2 = [self makePSO:lib name:@"fg_luma_down2"];
+                _psoFGFlowCoarse = [self makePSO:lib name:@"fg_flow_coarse"];
+                _psoFGFlowRefine = [self makePSO:lib name:@"fg_flow_refine"];
+                _psoFGFlowRefineHalf = [self makePSO:lib name:@"fg_flow_refine_half"];
+                _psoFGFlowMedian = [self makePSO:lib name:@"fg_flow_median"];
+                _psoFGFlowBilateral = [self makePSO:lib name:@"fg_flow_bilateral"];
+                _psoFGVeyraRefine = [self makePSO:lib name:@"fg_veyra_flow_refine"];
+                _psoFGVeyraFill = [self makePSO:lib name:@"fg_veyra_flow_fill"];
+                _psoFGUiMask = [self makePSO:lib name:@"fg_ui_mask"];
+                _psoFGWarp = [self makePSO:lib name:@"fg_warp_rgba16f"];
                 _psoPrecleanY = [self makePSO:lib name:@"preclean_nv12_y"];
                 _psoPrecleanUV = [self makePSO:lib name:@"preclean_nv12_uv"];
                 _psoSMAAEdges = [self makePSO:lib name:@"smaa_edges"];
                 _psoSMAAWeights = [self makePSO:lib name:@"smaa_weights"];
                 _psoSMAABlend = [self makePSO:lib name:@"smaa_blend"];
+                _psoMotion4x = [self makePSO:lib name:@"estimate_motion_4x"];
                 _psoUltraTAARGBA = [self makePSO:lib name:@"ultra_taa_rgba_1080p"];
                 _psoUltraRCAS = [self makePSO:lib name:@"ultra_rcas_grade_1080p"];
                 _psoPresent = [self makePSO:lib name:@"present_1080p"];
@@ -802,8 +1429,27 @@ static NSString *const kLVMetalSource = @
     @synchronized(self) { return _smaaEnabled; }
 }
 
+- (void)setFrameGenEnabled:(BOOL)frameGenEnabled {
+    @synchronized(self) {
+        if (_frameGenEnabled == frameGenEnabled) return;
+        _frameGenEnabled = frameGenEnabled;
+        [self resetStatsLockedForMode:_mode generation:_generation];
+    }
+    dispatch_async(_work, ^{
+        if (!frameGenEnabled) [self resetFrameGenState];
+    });
+}
+
+- (BOOL)frameGenEnabled {
+    @synchronized(self) { return _frameGenEnabled; }
+}
+
 - (BOOL)ensureUltraTexturesWidth:(int)w height:(int)h {
-    if (_ultraOutW == w && _ultraOutH == h && _frame1080 && _ultra1080 && _historyTex[0] && _historyTex[1]) {
+    int mw = MAX(1, (w + 3) / 4);
+    int mh = MAX(1, (h + 3) / 4);
+    if (_ultraOutW == w && _ultraOutH == h && _frame1080 && _ultra1080 &&
+        _historyTex[0] && _historyTex[1] && _motionTex &&
+        (int)_motionTex.width == mw && (int)_motionTex.height == mh) {
         return YES;
     }
     MTLTextureUsage rw = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite | MTLTextureUsageRenderTarget;
@@ -811,10 +1457,11 @@ static NSString *const kLVMetalSource = @
     _frame1080 = [self makeTex:w height:h format:MTLPixelFormatRGBA16Float usage:rw];
     _historyTex[0] = [self makeTex:w height:h format:MTLPixelFormatRGBA16Float usage:rw];
     _historyTex[1] = [self makeTex:w height:h format:MTLPixelFormatRGBA16Float usage:rw];
+    _motionTex = [self makeTex:mw height:mh format:MTLPixelFormatRG16Float usage:rw];
     _ultraOutW = w;
     _ultraOutH = h;
     _historyValid = NO;
-    return _ultra1080 && _frame1080 && _historyTex[0] && _historyTex[1];
+    return _ultra1080 && _frame1080 && _historyTex[0] && _historyTex[1] && _motionTex;
 }
 
 - (void)setGeneration:(NSUInteger)generation {
@@ -848,8 +1495,469 @@ static NSString *const kLVMetalSource = @
 }
 
 - (void)dealloc {
+    if (_fgTimer) { dispatch_source_cancel(_fgTimer); _fgTimer = nil; }
     if (_texCache) { CFRelease(_texCache); _texCache = NULL; }
     if (_colorSRGB) { CGColorSpaceRelease(_colorSRGB); _colorSRGB = NULL; }
+}
+
+- (void)resetFrameGenState {
+    if (_fgTimer) {
+        dispatch_source_cancel(_fgTimer);
+        _fgTimer = nil;
+    }
+    _fgHasPrev = NO;
+    _fgPrevArrival = 0.0;
+    _fgAvgDt = 0.0;
+    _fgPrevPts = 0;
+}
+
+- (BOOL)ensureFrameGenSessionWidth:(int)w height:(int)h {
+    if (_fgTex[0] && _fgTex[1] && _fgMidTex && _fgWidth == w && _fgHeight == h &&
+        _fgLuma[0][0] && _fgLuma[0][4] && _fgFlowFwd[0] && _fgFlowBwd[0] && _fgFlowTmp[0] &&
+        _fgUiMask[0] && _fgUiMask[1] && _fgRefinedTex) {
+        return YES;
+    }
+    [self resetFrameGenState];
+    MTLTextureUsage rw = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+    _fgTex[0] = [self makeTex:w height:h format:MTLPixelFormatRGBA16Float usage:rw];
+    _fgTex[1] = [self makeTex:w height:h format:MTLPixelFormatRGBA16Float usage:rw];
+    _fgMidTex = [self makeTex:w height:h format:MTLPixelFormatRGBA16Float usage:rw];
+    if (!_fgTex[0] || !_fgTex[1] || !_fgMidTex) return NO;
+
+    int lw[5] = {MAX(1, (w + 1) / 2), MAX(1, (w + 3) / 4), MAX(1, (w + 7) / 8), MAX(1, (w + 15) / 16), MAX(1, (w + 31) / 32)};
+    int lh[5] = {MAX(1, (h + 1) / 2), MAX(1, (h + 3) / 4), MAX(1, (h + 7) / 8), MAX(1, (h + 15) / 16), MAX(1, (h + 31) / 32)};
+    for (int lvl = 0; lvl < 5; lvl++) {
+        _fgLuma[0][lvl] = [self makeTex:lw[lvl] height:lh[lvl] format:MTLPixelFormatR16Float usage:rw];
+        _fgLuma[1][lvl] = [self makeTex:lw[lvl] height:lh[lvl] format:MTLPixelFormatR16Float usage:rw];
+        _fgFlowFwd[lvl] = [self makeTex:lw[lvl] height:lh[lvl] format:MTLPixelFormatRG16Float usage:rw];
+        _fgFlowBwd[lvl] = [self makeTex:lw[lvl] height:lh[lvl] format:MTLPixelFormatRG16Float usage:rw];
+        _fgFlowTmp[lvl] = [self makeTex:lw[lvl] height:lh[lvl] format:MTLPixelFormatRG16Float usage:rw];
+        if (!_fgLuma[0][lvl] || !_fgLuma[1][lvl] || !_fgFlowFwd[lvl] || !_fgFlowBwd[lvl] || !_fgFlowTmp[lvl]) return NO;
+    }
+    _fgUiMask[0] = [self makeTex:lw[0] height:lh[0] format:MTLPixelFormatR16Float usage:rw];
+    _fgUiMask[1] = [self makeTex:lw[0] height:lh[0] format:MTLPixelFormatR16Float usage:rw];
+    _fgRefinedTex = [self makeTex:lw[0] height:lh[0] format:MTLPixelFormatRGBA16Float usage:rw];
+    if (!_fgUiMask[0] || !_fgUiMask[1] || !_fgRefinedTex) return NO;
+
+    _fgIdx = 0;
+    _fgMaskIdx = 0;
+    _fgHasPrev = NO;
+    _fgWidth = w;
+    _fgHeight = h;
+    return YES;
+}
+
+- (BOOL)presentTexture:(id<MTLTexture>)tex
+          commandBuffer:(id<MTLCommandBuffer>)cb
+                 frame:(LVImage *)frame
+                inW:(int)inW inH:(int)inH
+               outW:(int)outW outH:(int)outH
+              actual:(NSString *)actual
+                mode:(NSInteger)mode {
+    dispatch_semaphore_wait(_inFlight, DISPATCH_TIME_FOREVER);
+    dispatch_semaphore_t inFlight = _inFlight;
+    id<CAMetalDrawable> draw = [_surface nextDrawable];
+    if (!draw) {
+        [cb addCompletedHandler:^(id<MTLCommandBuffer> _Nonnull buf) {
+            (void)frame;
+            dispatch_semaphore_signal(inFlight);
+        }];
+        [cb commit];
+        return YES;
+    }
+
+    int dw = (int)draw.texture.width;
+    int dh = (int)draw.texture.height;
+    double fit = MIN((double)dw / outW, (double)dh / outH);
+    int vw = MAX(1, (int)llround(outW * fit));
+    int vh = MAX(1, (int)llround(outH * fit));
+    int vx = MAX(0, (dw - vw) / 2);
+    int vy = MAX(0, (dh - vh) / 2);
+
+    LVPresentParams pp = {
+        .rect = {(uint32_t)vx, (uint32_t)vy, (uint32_t)vw, (uint32_t)vh},
+        .ditherAmp = (draw.texture.pixelFormat == MTLPixelFormatBGR10A2Unorm) ? (1.0f / 1023.0f) : (1.0f / 255.0f),
+        .framePhase = _framePhase,
+    };
+    id<MTLComputeCommandEncoder> presEnc = [cb computeCommandEncoder];
+    [presEnc setTexture:tex atIndex:0];
+    [presEnc setTexture:draw.texture atIndex:1];
+    [presEnc setBytes:&pp length:sizeof(pp) atIndex:0];
+    dispatch2D(presEnc, _psoPresent, dw, dh);
+    [presEnc endEncoding];
+
+    [cb addCompletedHandler:^(id<MTLCommandBuffer> _Nonnull buf) {
+        (void)frame;
+        dispatch_semaphore_signal(inFlight);
+    }];
+
+    if (frame.generation != self.generation) {
+        [cb commit];
+        return YES;
+    }
+
+    [draw addPresentedHandler:^(id<MTLDrawable> shown) {
+        if (shown.presentedTime <= 0 || self.generation != frame.generation || self.mode != mode) return;
+        double ms = 1000.0 * (shown.presentedTime - frame.arrival);
+        if (ms < 0) return;
+        @synchronized(self) {
+            if (self->_statsMode != mode || self->_statsGeneration != frame.generation) {
+                [self resetStatsLockedForMode:mode generation:frame.generation];
+            }
+            [self->_presentTimes addObject:@(shown.presentedTime)];
+            while (self->_presentTimes.count > 2 &&
+                   (self->_presentTimes.lastObject.doubleValue - self->_presentTimes.firstObject.doubleValue) > 2.0) {
+                [self->_presentTimes removeObjectAtIndex:0];
+            }
+            double fps = 0.0;
+            if (self->_presentTimes.count >= 2) {
+                double span = self->_presentTimes.lastObject.doubleValue - self->_presentTimes.firstObject.doubleValue;
+                if (span > 0.005) fps = (double)(self->_presentTimes.count - 1) / span;
+            }
+            if (self->_warmupMs < 0.0) {
+                self->_warmupMs = ms;
+            } else {
+                [self->_times addObject:@(ms)];
+                if (self->_times.count > 180) [self->_times removeObjectAtIndex:0];
+            }
+
+            self->_snapMode = mode;
+            self->_snapAlgo = actual;
+            self->_snapInW = inW; self->_snapInH = inH;
+            self->_snapOutW = outW; self->_snapOutH = outH;
+            self->_snapDrawW = dw; self->_snapDrawH = dh;
+            self->_snapWarmupMs = self->_warmupMs;
+            self->_snapFps = fps;
+            self.currentFps = fps;
+            self->_snapSkipped = self->_skipped;
+            self->_snapCount = self->_times.count;
+
+            if (shown.presentedTime - self->_lastStatsCalc >= 0.20 || self->_lastStatsCalc <= 0.0) {
+                self->_lastStatsCalc = shown.presentedTime;
+                double p50 = 0.0, p95 = 0.0;
+                if (self->_times.count > 0) {
+                    NSArray *s = [self->_times sortedArrayUsingSelector:@selector(compare:)];
+                    p50 = [s[s.count / 2] doubleValue];
+                    p95 = [s[(s.count - 1) * 95 / 100] doubleValue];
+                }
+                self->_snapP50 = p50;
+                self->_snapP95 = p95;
+                self.resolutionSummary = (inW == outW && inH == outH)
+                    ? [NSString stringWithFormat:@"%d×%d", inW, inH]
+                    : [NSString stringWithFormat:@"%d×%d→%d×%d", inW, inH, outW, outH];
+                NSString *latPart = self->_times.count > 0
+                    ? [NSString stringWithFormat:@"Mac p50 %.1f / p95 %.1f мс", p50, p95]
+                    : @"Mac замер…";
+                NSString *disp = self.displayInfo;
+                NSString *dispSuffix = disp.length ? [NSString stringWithFormat:@" · %@", disp] : @"";
+                self.details = [NSString stringWithFormat:@"Вход %d×%d → выход %d×%d · %@ · %.1f к/с · пропуск %lu · прогрев %.1f мс · %@%@",
+                                inW, inH, outW, outH, actual, fps, (unsigned long)self->_skipped, self->_warmupMs, latPart, dispSuffix];
+            }
+        }
+    }];
+
+    [cb presentDrawable:draw];
+    [cb commit];
+    return YES;
+}
+
+- (void)processFrameGen:(LVImage *)frame {
+    if (!self.frameGenEnabled || frame.generation != self.generation ||
+        !_psoFGWarp || !_psoFGLumaDown2RGBA || !_psoFGLumaDown2 ||
+        !_psoFGFlowCoarse || !_psoFGFlowRefine || !_psoFGFlowRefineHalf || !_psoFGUiMask) {
+        [self resetFrameGenState];
+        [self drawFrame:frame drawable:nil];
+        return;
+    }
+
+    if (_fgTimer) {
+        dispatch_source_cancel(_fgTimer);
+        _fgTimer = nil;
+    }
+
+    if (_texCache) CVMetalTextureCacheFlush(_texCache, 0);
+    NSInteger mode = self.mode;
+    BOOL oled = self.oledColors;
+    BOOL smaa = self.smaaEnabled;
+    if (frame.generation != _lastGeneration || mode != _lastMode) {
+        _historyValid = NO;
+        _historySeq = 0;
+        _lastMode = mode;
+        _lastGeneration = frame.generation;
+        [self resetFrameGenState];
+    }
+
+    CVPixelBufferRef raw = (__bridge CVPixelBufferRef)frame.pixels;
+    int w = (int)CVPixelBufferGetWidth(raw);
+    int h = (int)CVPixelBufferGetHeight(raw);
+    int targetW = w, targetH = h;
+    if (mode != LVUpscaleModeNative) {
+        CGSize drawSize = _surface.drawableSize;
+        int estDW = MAX(1, (int)llround(drawSize.width));
+        int estDH = MAX(1, (int)llround(drawSize.height));
+        double estFit = MIN((double)estDW / w, (double)estDH / h);
+        int estVW = MAX(1, (int)llround(w * estFit));
+        int estVH = MAX(1, (int)llround(h * estFit));
+        targetW = MAX(kOutW, w);
+        targetH = MAX(kOutH, h);
+        if (w <= kOutW && h <= kOutH && estVW >= 2300 && estVH >= 1290) {
+            targetW = kQhdW;
+            targetH = kQhdH;
+        }
+    }
+
+    if (![self ensureFrameGenSessionWidth:targetW height:targetH]) {
+        [self resetFrameGenState];
+        [self drawFrame:frame drawable:nil];
+        return;
+    }
+
+    int currIdx = _fgIdx;
+    int prevIdx = currIdx ^ 1;
+    id<MTLTexture> currTex = _fgTex[currIdx];
+    id<MTLTexture> prevTex = _fgTex[prevIdx];
+
+    // 1. Render full quality (MetalFX + TAA+SMAA + RCAS + OLED) directly into currTex (RGBA16Float).
+    _framePhase = fmodf(_framePhase + 1.0f, 64.0f);
+    id<MTLCommandBuffer> cb = [_commands commandBuffer];
+    if (!cb) { [self drawFrame:frame drawable:nil]; return; }
+
+    NSString *actual = @"Линейный";
+    if (mode == LVUpscaleModeNative) {
+        [self encodeConvert:raw toTex:currTex filterMode:0 oledColors:oled cleanChroma:NO commandBuffer:cb];
+        actual = [NSString stringWithFormat:@"Оригинал (%d×%d)", w, h];
+    } else {
+        if (![self ensureUltraTexturesWidth:targetW height:targetH]) {
+            [self drawFrame:frame drawable:nil];
+            return;
+        }
+        id<MTLTexture> ultraIn = nil;
+        BOOL usedSpatial = NO;
+        if (w < targetW || h < targetH) {
+            ultraIn = [self encodeMetalFXFromBuffer:raw outWidth:targetW outHeight:targetH
+                                               smaa:smaa cleanChroma:YES commandBuffer:cb];
+            usedSpatial = (ultraIn != nil);
+        }
+        if (!ultraIn) {
+            if (smaa && _psoSMAAEdges && _psoSMAAWeights && _psoSMAABlend) {
+                if (!_smaaSrcTex || (int)_smaaSrcTex.width != w || (int)_smaaSrcTex.height != h) {
+                    MTLTextureUsage rw = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+                    _smaaSrcTex = [self makeTex:w height:h format:MTLPixelFormatRGBA16Float usage:rw];
+                }
+                if (_smaaSrcTex &&
+                    [self encodeConvert:raw toTex:_smaaSrcTex filterMode:0 oledColors:NO cleanChroma:YES commandBuffer:cb] &&
+                    w == targetW && h == targetH &&
+                    [self encodeSMAAFrom:_smaaSrcTex to:_ultra1080 commandBuffer:cb]) {
+                    ultraIn = _ultra1080;
+                }
+            }
+            if (!ultraIn) {
+                [self encodeConvert:raw toTex:_ultra1080 filterMode:0 oledColors:NO cleanChroma:YES commandBuffer:cb];
+                ultraIn = _ultra1080;
+            }
+        }
+        BOOL needTAA = (w < targetW || h < targetH || smaa);
+        BOOL continuous = needTAA && _historyValid && (frame.seq == _historySeq + 1);
+        LVColorParams cp = colorParamsForBuffer(raw, h, oled, continuous, _framePhase, smaa);
+        id<MTLTexture> rcasIn = ultraIn;
+        if (needTAA) {
+            id<MTLTexture> prevHist = _historyTex[_historyIdx];
+            id<MTLTexture> nextHist = _historyTex[_historyIdx ^ 1];
+            if (smaa && continuous && _psoMotion4x && _motionTex) {
+                id<MTLComputeCommandEncoder> mvEnc = [cb computeCommandEncoder];
+                [mvEnc setTexture:ultraIn atIndex:0];
+                [mvEnc setTexture:prevHist atIndex:1];
+                [mvEnc setTexture:_motionTex atIndex:2];
+                dispatch2D(mvEnc, _psoMotion4x, _motionTex.width, _motionTex.height);
+                [mvEnc endEncoding];
+            }
+            id<MTLComputeCommandEncoder> taaEnc = [cb computeCommandEncoder];
+            [taaEnc setTexture:ultraIn atIndex:0];
+            [taaEnc setTexture:prevHist atIndex:1];
+            [taaEnc setTexture:nextHist atIndex:2];
+            [taaEnc setTexture:_motionTex atIndex:3];
+            [taaEnc setBytes:&cp length:sizeof(cp) atIndex:0];
+            dispatch2D(taaEnc, _psoUltraTAARGBA, targetW, targetH);
+            [taaEnc endEncoding];
+            rcasIn = nextHist;
+            _historyIdx ^= 1;
+            _historyValid = YES;
+            _historySeq = frame.seq;
+        } else {
+            _historyValid = NO;
+        }
+        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+        [enc setTexture:rcasIn atIndex:0];
+        [enc setTexture:currTex atIndex:1];
+        [enc setBytes:&cp length:sizeof(cp) atIndex:0];
+        dispatch2D(enc, _psoUltraRCAS, targetW, targetH);
+        [enc endEncoding];
+
+        NSString *smaaTag = smaa ? @" + TAA+SMAA" : @"";
+        NSString *bitsTag = (usedSpatial && _spatialFmt != MTLPixelFormatRGBA16Float) ? @"MetalFX" : @"16-bit";
+        actual = usedSpatial
+            ? [NSString stringWithFormat:@"Ultra M4 (%@%@ + MetalFX %dp + RCAS)", bitsTag, smaaTag, targetH]
+            : (w == targetW && h == targetH
+                ? [NSString stringWithFormat:@"Ultra M4 (16-bit%@ + 1080p 1:1 + RCAS)", smaaTag]
+                : [NSString stringWithFormat:@"Ultra M4 (16-bit%@ + линейный + RCAS)", smaaTag]);
+    }
+    if (oled) actual = [actual stringByAppendingString:@" + OLED"];
+    actual = [actual stringByAppendingString:@" + Veyra Edge-Aegis FG 2×"];
+
+    // 2. Build 5-level luma pyramid (1/2, 1/4, 1/8, 1/16, 1/32) for currIdx in the SAME command buffer.
+    id<MTLComputeCommandEncoder> pyrEnc = [cb computeCommandEncoder];
+    [pyrEnc setTexture:currTex atIndex:0];
+    [pyrEnc setTexture:_fgLuma[currIdx][0] atIndex:1];
+    dispatch2D(pyrEnc, _psoFGLumaDown2RGBA, _fgLuma[currIdx][0].width, _fgLuma[currIdx][0].height);
+    for (int lvl = 1; lvl < 5; lvl++) {
+        [pyrEnc setTexture:_fgLuma[currIdx][lvl - 1] atIndex:0];
+        [pyrEnc setTexture:_fgLuma[currIdx][lvl] atIndex:1];
+        dispatch2D(pyrEnc, _psoFGLumaDown2, _fgLuma[currIdx][lvl].width, _fgLuma[currIdx][lvl].height);
+    }
+
+    double dt = frame.arrival - _fgPrevArrival;
+    BOOL canInterp = (_fgHasPrev && _fgPrevGen == frame.generation && dt >= 0.008 && dt <= 0.12);
+    double pacedDt = dt;
+    if (canInterp) {
+        _fgAvgDt = (_fgAvgDt > 0.0) ? (_fgAvgDt * 0.7 + dt * 0.3) : dt;
+        pacedDt = fmin(fmax(_fgAvgDt, 0.012), 0.066);
+        // Coarse-to-fine 1/32 -> 1/16 -> 1/8 -> 1/4 bidirectional flow + median9 + Veyra FlowRefine/FlowFill.
+        BOOL useVeyra = (_psoFGVeyraRefine != nil && _psoFGVeyraFill != nil && _fgRefinedTex != nil);
+        id<MTLTexture> fwdOut[5];
+        id<MTLTexture> bwdOut[5];
+        int minLvl = useVeyra ? 1 : 0;
+        for (int dir = 0; dir < 2; dir++) {
+            id<MTLTexture> __strong *srcL = (dir == 0) ? _fgLuma[prevIdx] : _fgLuma[currIdx];
+            id<MTLTexture> __strong *dstL = (dir == 0) ? _fgLuma[currIdx] : _fgLuma[prevIdx];
+            id<MTLTexture> __strong *outF = (dir == 0) ? _fgFlowFwd : _fgFlowBwd;
+
+            [pyrEnc setTexture:srcL[4] atIndex:0];
+            [pyrEnc setTexture:dstL[4] atIndex:1];
+            [pyrEnc setTexture:_fgFlowTmp[4] atIndex:2];
+            dispatch2D(pyrEnc, _psoFGFlowCoarse, outF[4].width, outF[4].height);
+            if (_psoFGFlowMedian) {
+                [pyrEnc setTexture:_fgFlowTmp[4] atIndex:0];
+                [pyrEnc setTexture:outF[4] atIndex:1];
+                dispatch2D(pyrEnc, _psoFGFlowMedian, outF[4].width, outF[4].height);
+            }
+
+            for (int lvl = 3; lvl >= minLvl; lvl--) {
+                id<MTLComputePipelineState> pso = (lvl == 0) ? _psoFGFlowRefineHalf : _psoFGFlowRefine;
+                [pyrEnc setTexture:srcL[lvl] atIndex:0];
+                [pyrEnc setTexture:dstL[lvl] atIndex:1];
+                [pyrEnc setTexture:_psoFGFlowMedian ? outF[lvl + 1] : _fgFlowTmp[lvl + 1] atIndex:2];
+                [pyrEnc setTexture:_fgFlowTmp[lvl] atIndex:3];
+                dispatch2D(pyrEnc, pso, outF[lvl].width, outF[lvl].height);
+                if (_psoFGFlowMedian) {
+                    [pyrEnc setTexture:_fgFlowTmp[lvl] atIndex:0];
+                    [pyrEnc setTexture:outF[lvl] atIndex:1];
+                    dispatch2D(pyrEnc, _psoFGFlowMedian, outF[lvl].width, outF[lvl].height);
+                    if (lvl <= 1 && _psoFGFlowBilateral) {
+                        [pyrEnc setTexture:outF[lvl] atIndex:0];
+                        [pyrEnc setTexture:dstL[lvl] atIndex:1];
+                        [pyrEnc setTexture:_fgFlowTmp[lvl] atIndex:2];
+                        dispatch2D(pyrEnc, _psoFGFlowBilateral, outF[lvl].width, outF[lvl].height);
+                        [pyrEnc setTexture:_fgFlowTmp[lvl] atIndex:0];
+                        [pyrEnc setTexture:dstL[lvl] atIndex:1];
+                        [pyrEnc setTexture:outF[lvl] atIndex:2];
+                        dispatch2D(pyrEnc, _psoFGFlowBilateral, outF[lvl].width, outF[lvl].height);
+                    }
+                } else if (_psoFGFlowBilateral) {
+                    [pyrEnc setTexture:_fgFlowTmp[lvl] atIndex:0];
+                    [pyrEnc setTexture:dstL[lvl] atIndex:1];
+                    [pyrEnc setTexture:outF[lvl] atIndex:2];
+                    dispatch2D(pyrEnc, _psoFGFlowBilateral, outF[lvl].width, outF[lvl].height);
+                }
+            }
+            for (int lvl = minLvl; lvl < 5; lvl++) {
+                if (dir == 0) fwdOut[lvl] = (_psoFGFlowMedian || _psoFGFlowBilateral) ? outF[lvl] : _fgFlowTmp[lvl];
+                else bwdOut[lvl] = (_psoFGFlowMedian || _psoFGFlowBilateral) ? outF[lvl] : _fgFlowTmp[lvl];
+            }
+        }
+        if (useVeyra) {
+            NSUInteger fw = _fgFlowFwd[0].width, fh = _fgFlowFwd[0].height;
+            [pyrEnc setTexture:fwdOut[1] atIndex:0];
+            [pyrEnc setTexture:_fgLuma[prevIdx][0] atIndex:1];
+            [pyrEnc setTexture:_fgLuma[currIdx][0] atIndex:2];
+            [pyrEnc setTexture:bwdOut[1] atIndex:3];
+            [pyrEnc setTexture:_fgRefinedTex atIndex:4];
+            dispatch2D(pyrEnc, _psoFGVeyraRefine, fw, fh);
+            [pyrEnc setTexture:_fgRefinedTex atIndex:0];
+            [pyrEnc setTexture:currTex atIndex:1];
+            [pyrEnc setTexture:_fgFlowFwd[0] atIndex:2];
+            dispatch2D(pyrEnc, _psoFGVeyraFill, fw, fh);
+            fwdOut[0] = _fgFlowFwd[0];
+
+            [pyrEnc setTexture:bwdOut[1] atIndex:0];
+            [pyrEnc setTexture:_fgLuma[currIdx][0] atIndex:1];
+            [pyrEnc setTexture:_fgLuma[prevIdx][0] atIndex:2];
+            [pyrEnc setTexture:fwdOut[1] atIndex:3];
+            [pyrEnc setTexture:_fgRefinedTex atIndex:4];
+            dispatch2D(pyrEnc, _psoFGVeyraRefine, fw, fh);
+            [pyrEnc setTexture:_fgRefinedTex atIndex:0];
+            [pyrEnc setTexture:prevTex atIndex:1];
+            [pyrEnc setTexture:_fgFlowBwd[0] atIndex:2];
+            dispatch2D(pyrEnc, _psoFGVeyraFill, fw, fh);
+            bwdOut[0] = _fgFlowBwd[0];
+        }
+
+        int nextMask = _fgMaskIdx ^ 1;
+        [pyrEnc setTexture:_fgLuma[prevIdx][0] atIndex:0];
+        [pyrEnc setTexture:_fgLuma[currIdx][0] atIndex:1];
+        [pyrEnc setTexture:fwdOut[0] atIndex:2];
+        [pyrEnc setTexture:_fgUiMask[_fgMaskIdx] atIndex:3];
+        [pyrEnc setTexture:_fgUiMask[nextMask] atIndex:4];
+        dispatch2D(pyrEnc, _psoFGUiMask, _fgUiMask[0].width, _fgUiMask[0].height);
+        _fgMaskIdx = nextMask;
+
+        [pyrEnc setTexture:prevTex atIndex:0];
+        [pyrEnc setTexture:currTex atIndex:1];
+        [pyrEnc setTexture:fwdOut[0] atIndex:2];
+        [pyrEnc setTexture:bwdOut[0] atIndex:3];
+        [pyrEnc setTexture:_fgUiMask[_fgMaskIdx] atIndex:4];
+        [pyrEnc setTexture:_fgMidTex atIndex:5];
+        dispatch2D(pyrEnc, _psoFGWarp, targetW, targetH);
+        [pyrEnc endEncoding];
+
+        LVImage *midImg = [LVImage new];
+        midImg.pts = (_fgPrevPts + frame.pts) / 2;
+        midImg.seq = frame.seq;
+        midImg.arrival = frame.arrival;
+        midImg.generation = frame.generation;
+        [self presentTexture:_fgMidTex commandBuffer:cb frame:midImg inW:w inH:h outW:targetW outH:targetH actual:actual mode:mode];
+
+        LVImage *realImg = [LVImage new];
+        realImg.pts = frame.pts;
+        realImg.seq = frame.seq;
+        realImg.arrival = frame.arrival + pacedDt * 0.5;
+        realImg.generation = frame.generation;
+        dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, _work);
+        uint64_t delayNs = (uint64_t)llround(pacedDt * 0.5 * (double)NSEC_PER_SEC);
+        dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, (int64_t)delayNs), DISPATCH_TIME_FOREVER, 1000000ULL);
+        __weak typeof(self) weakSelf = self;
+        dispatch_source_set_event_handler(timer, ^{
+            LVScreen *strong = weakSelf;
+            if (strong && strong->_fgTimer == timer) strong->_fgTimer = nil;
+            dispatch_source_cancel(timer);
+            if (strong && realImg.generation == strong.generation && strong.frameGenEnabled) {
+                id<MTLCommandBuffer> realCb = [strong->_commands commandBuffer];
+                if (realCb) {
+                    [strong presentTexture:currTex commandBuffer:realCb frame:realImg inW:w inH:h outW:targetW outH:targetH actual:actual mode:mode];
+                }
+            }
+        });
+        _fgTimer = timer;
+        dispatch_resume(timer);
+    } else {
+        [pyrEnc endEncoding];
+        [self presentTexture:currTex commandBuffer:cb frame:frame inW:w inH:h outW:targetW outH:targetH actual:actual mode:mode];
+    }
+
+    _fgIdx ^= 1;
+    _fgHasPrev = YES;
+    _fgPrevArrival = frame.arrival;
+    _fgPrevPts = frame.pts;
+    _fgPrevGen = frame.generation;
 }
 
 - (void)submit:(CVPixelBufferRef)buffer pts:(uint64_t)pts sequence:(uint64_t)seq arrival:(double)arrival generation:(NSUInteger)gen {
@@ -871,7 +1979,7 @@ static NSString *const kLVMetalSource = @
                 self->_pending = nil;
                 if (!next) { self->_busy = NO; break; }
             }
-            if (next.generation == self.generation) [self drawFrame:next drawable:nil];
+            if (next.generation == self.generation) [self processFrameGen:next];
         }}
     });
 }
@@ -889,7 +1997,7 @@ static BOOL isNV12Format(OSType fmt) {
            fmt == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange;
 }
 
-static LVColorParams colorParamsForBuffer(CVPixelBufferRef p, int h, BOOL oled, BOOL hasHistory, float phase) {
+static LVColorParams colorParamsForBuffer(CVPixelBufferRef p, int h, BOOL oled, BOOL hasHistory, float phase, BOOL strongAA) {
     OSType fmt = CVPixelBufferGetPixelFormatType(p);
     BOOL full = (fmt == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange ||
                  fmt == kCVPixelFormatType_420YpCbCr8PlanarFullRange);
@@ -906,7 +2014,8 @@ static LVColorParams colorParamsForBuffer(CVPixelBufferRef p, int h, BOOL oled, 
         .bt601 = is601 ? 1u : 0u,
         .oledColors = oled ? 1u : 0u,
         .hasHistory = hasHistory ? 1u : 0u,
-        .framePhase = phase
+        .framePhase = phase,
+        .strongAA = strongAA ? 1u : 0u
     };
     return cp;
 }
@@ -1019,7 +2128,7 @@ static LVColorParams colorParamsForBuffer(CVPixelBufferRef p, int h, BOOL oled, 
         if (r0) CFRelease(r0); if (r1) CFRelease(r1);
         return NO;
     }
-    LVColorParams cp = colorParamsForBuffer(p, h, oled, NO, _framePhase);
+    LVColorParams cp = colorParamsForBuffer(p, h, oled, NO, _framePhase, NO);
     id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
     if (isNV12Format(CVPixelBufferGetPixelFormatType(p))) {
         BOOL hasYClean = NO;
@@ -1183,17 +2292,26 @@ static LVColorParams colorParamsForBuffer(CVPixelBufferRef p, int h, BOOL oled, 
             ultraIn = _ultra1080;
         }
 
-        BOOL needTAA = (w < targetW || h < targetH);
+        BOOL needTAA = (w < targetW || h < targetH || smaa);
         BOOL continuous = needTAA && _historyValid && frame.seq == _historySeq + 1;
-        LVColorParams cp = colorParamsForBuffer(pixels, h, oled, continuous, _framePhase);
+        LVColorParams cp = colorParamsForBuffer(pixels, h, oled, continuous, _framePhase, smaa);
         id<MTLTexture> rcasIn = ultraIn;
         if (needTAA) {
             id<MTLTexture> prevHist = _historyTex[_historyIdx];
             id<MTLTexture> nextHist = _historyTex[_historyIdx ^ 1];
+            if (smaa && continuous && _psoMotion4x && _motionTex) {
+                id<MTLComputeCommandEncoder> mvEnc = [cb computeCommandEncoder];
+                [mvEnc setTexture:ultraIn atIndex:0];
+                [mvEnc setTexture:prevHist atIndex:1];
+                [mvEnc setTexture:_motionTex atIndex:2];
+                dispatch2D(mvEnc, _psoMotion4x, _motionTex.width, _motionTex.height);
+                [mvEnc endEncoding];
+            }
             id<MTLComputeCommandEncoder> taaEnc = [cb computeCommandEncoder];
             [taaEnc setTexture:ultraIn atIndex:0];
             [taaEnc setTexture:prevHist atIndex:1];
             [taaEnc setTexture:nextHist atIndex:2];
+            [taaEnc setTexture:_motionTex atIndex:3];
             [taaEnc setBytes:&cp length:sizeof(cp) atIndex:0];
             dispatch2D(taaEnc, _psoUltraTAARGBA, targetW, targetH);
             [taaEnc endEncoding];
@@ -1213,7 +2331,7 @@ static LVColorParams colorParamsForBuffer(CVPixelBufferRef p, int h, BOOL oled, 
         [enc endEncoding];
         presentTex = _frame1080;
 
-        NSString *smaaTag = smaa ? @" + SMAA" : @"";
+        NSString *smaaTag = smaa ? @" + TAA+SMAA" : @"";
         NSString *bitsTag = (usedSpatial && _spatialFmt != MTLPixelFormatRGBA16Float) ? @"MetalFX" : @"16-bit";
         actual = usedSpatial
             ? [NSString stringWithFormat:@"Ultra M4 (%@%@ + MetalFX %dp + RCAS)", bitsTag, smaaTag, targetH]
@@ -1223,6 +2341,7 @@ static LVColorParams colorParamsForBuffer(CVPixelBufferRef p, int h, BOOL oled, 
     }
 
     if (oled) actual = [actual stringByAppendingString:@" + OLED"];
+    if (self.frameGenEnabled) actual = [actual stringByAppendingString:@" + FG 2×"];
 
     dispatch_semaphore_t inFlight = _inFlight;
     id<CAMetalDrawable> draw = providedDrawable ?: [_surface nextDrawable];

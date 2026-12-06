@@ -227,7 +227,7 @@ static Result vic_submit_nv12_convert(LvVicContext *ctx,
 
     uint32_t tile_rows = 8u << src->block_height_log2;
     uint32_t src_luma_w = src->pitch / 4u;
-    uint32_t src_luma_h = align_up(src->height, tile_rows);
+    uint32_t src_luma_h = src->pitch_linear ? src->height : align_up(src->height, tile_rows);
     uint32_t out_luma_h = (out_blk_kind == LV_VIC_BLK_16BX2)
                               ? align_up(dst_h, 8u << out_blk_height)
                               : dst_h;
@@ -276,9 +276,9 @@ static Result vic_submit_nv12_convert(LvVicContext *ctx,
     slot->slotSurfaceConfig.SlotPixelFormat    = vic_pixel_format(rgba_pixel_format);
     slot->slotSurfaceConfig.SlotChromaLocHoriz = 0;
     slot->slotSurfaceConfig.SlotChromaLocVert  = 0;
-    slot->slotSurfaceConfig.SlotBlkKind        = LV_VIC_BLK_16BX2;
-    slot->slotSurfaceConfig.SlotBlkHeight      = src->block_height_log2;
-    slot->slotSurfaceConfig.SlotCacheWidth     = 1; /* 32Bx8 cache width for block-linear */
+    slot->slotSurfaceConfig.SlotBlkKind        = src->pitch_linear ? LV_VIC_BLK_PITCH : LV_VIC_BLK_16BX2;
+    slot->slotSurfaceConfig.SlotBlkHeight      = src->pitch_linear ? 0u : src->block_height_log2;
+    slot->slotSurfaceConfig.SlotCacheWidth     = src->pitch_linear ? 3u : 1u; /* 128Bx2 for pitch, 32Bx8 for 16Bx2 */
     slot->slotSurfaceConfig.SlotSurfaceWidth   = src->width - 1u;
     slot->slotSurfaceConfig.SlotSurfaceHeight  = src->height - 1u;
     slot->slotSurfaceConfig.SlotLumaWidth      = src_luma_w - 1u;
@@ -305,14 +305,16 @@ static Result vic_submit_nv12_convert(LvVicContext *ctx,
         VicSlotStruct *ovl = &cfg->slotStruct[1];
         ovl->slotConfig.SlotEnable         = 1;
         ovl->slotConfig.CurrentFieldEnable = 1;
+        ovl->slotConfig.FilterLengthX      = 1;
+        ovl->slotConfig.FilterLengthY      = 1;
         ovl->slotConfig.SoftClampLow       = 0;
         ovl->slotConfig.SoftClampHigh      = 1023;
         ovl->slotConfig.PlanarAlpha        = 1023;
         ovl->slotConfig.ConstantAlpha      = 0; /* Per-pixel alpha from RGBA_8888 */
         ovl->slotConfig.SourceRectLeft     = 0;
         ovl->slotConfig.SourceRectRight    = (overlay->width - 1u) << 16;
-        ovl->slotConfig.SourceRectTop      = 0;
-        ovl->slotConfig.SourceRectBottom   = (overlay->height - 1u) << 16;
+        ovl->slotConfig.SourceRectTop      = src->flip_y ? ((overlay->height - 1u) << 16) : 0u;
+        ovl->slotConfig.SourceRectBottom   = src->flip_y ? 0u : ((overlay->height - 1u) << 16);
         ovl->slotConfig.DestRectLeft       = overlay->dst_x;
         ovl->slotConfig.DestRectRight      = ovl_r;
         ovl->slotConfig.DestRectTop        = overlay->dst_y;

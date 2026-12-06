@@ -13,6 +13,7 @@
 #include "input.h"
 #include "vic.h"
 #include "msenc.h"
+#include "resolve.h"
 
 #define INNER_HEAP_SIZE 0x80000
 #define LV_USB_CHUNK    0x40000
@@ -744,19 +745,20 @@ static Result ring_encode_avcc_zerocopy(LvNvenc *enc, u64 pts, u32 *avcc_len_out
     return 0;
 }
 
+static Result capssc_ensure(void) {
+    if (g_capssc_inited) return 0;
+    if (R_FAILED(smInitialize())) return MAKERESULT(Module_Libnx, LibnxError_InitFail_SM);
+    Result irc = capsscInitialize();
+    smExit();
+    if (R_SUCCEEDED(irc)) g_capssc_inited = true;
+    return irc;
+}
+
 static bool try_capture_menu_jpeg(u8 *vbuf, size_t vbuf_cap, Result *err_out) {
-    if (!g_capssc_inited) {
-        if (R_FAILED(smInitialize())) {
-            if (err_out) *err_out = MAKERESULT(Module_Libnx, LibnxError_InitFail_SM);
-            return false;
-        }
-        Result irc = capsscInitialize();
-        smExit();
-        if (R_FAILED(irc)) {
-            if (err_out) *err_out = irc;
-            return false;
-        }
-        g_capssc_inited = true;
+    Result irc = capssc_ensure();
+    if (R_FAILED(irc)) {
+        if (err_out) *err_out = irc;
+        return false;
     }
     u64 jsz = 0;
     Result jrc = capsscCaptureJpegScreenShot(&jsz, vbuf, vbuf_cap, ViLayerStack_Default, 100000000ULL);
@@ -887,6 +889,7 @@ static void vi_overlay_close(LvGamePipe *p) {
 }
 
 static void game_pipe_close(LvGamePipe *p) {
+    lv_resolve_close();
     vi_overlay_close(p);
     game_pipe_clear_cache(p);
     game_pipe_close_enc(p);
@@ -1139,8 +1142,8 @@ static bool send_trace(const char *msg);
 
 typedef enum {
     PipeDiagInit, PipeDiagImport, PipeDiagFromId, PipeDiagSize, PipeDiagBounds, PipeDiagMap, PipeDiagAddress, PipeDiagLease,
-    PipeDiagFence, PipeDiagRegistry, PipeDiagDmnt, PipeDiagCopy, PipeDiagStaging,
-    PipeDiagVic, PipeDiagPixels, PipeDiagNvenc, PipeDiagQueue,
+    PipeDiagFence, PipeDiagRegistry, PipeDiagDmnt, PipeDiagCopy, PipeDiagResolve, PipeDiagCompositorOpen, PipeDiagCompositorRead,
+    PipeDiagStaging, PipeDiagVic, PipeDiagPixels, PipeDiagNvenc, PipeDiagQueue,
     PipeDiagCount,
 } PipeDiagStage;
 
@@ -1151,8 +1154,8 @@ static Result g_pipe_last_result[PipeDiagCount];
 static void pipe_diag(PipeDiagStage stage, Result rc, u64 elapsed_us, u32 detail_a, u32 detail_b) {
     static const char *const names[PipeDiagCount] = {
         "init", "nvmap_import", "nvmap_from_id", "nvmap_size", "nvmap_bounds", "vic_map", "vic_map_address", "read_lease",
-        "gpu_fence", "frame_allocation", "frame_reader", "frame_copy", "staging_nvmap", "vic",
-        "luma_sample", "nvenc", "usb_queue",
+        "gpu_fence", "frame_allocation", "frame_reader", "frame_copy", "gpu_resolve", "compositor_open_rgba", "compositor_read_rgba",
+        "staging_nvmap", "vic", "luma_sample", "nvenc", "usb_queue",
     };
     u64 now = armGetSystemTick();
     u64 last = g_pipe_last_tick[stage];
@@ -1224,9 +1227,6 @@ static Result vi_frame_offer(const LvViFrame *frame) {
         }
         if (flags & LV_FRAME_FLAG_UI_ACQUIRE) {
             g_shared_ui_seq[slot] = 0;
-            if ((g_vi.latest.frame.reserved & LV_FRAME_FLAG_SHARED_UI) &&
-                g_vi.latest.process_id == frame->process_id &&
-                g_vi.latest.frame.offset == frame->frame.offset) g_vi.has_new = false;
             mutexUnlock(&g_vi_lock);
             return 0;
         }
@@ -1307,6 +1307,14 @@ static bool vi_frame_valid(const LvViFrame *request) {
                (f->pixel_format == PIXEL_FORMAT_RGBA_4444 || f->pixel_format == PIXEL_FORMAT_RGBA_8888 ||
                 f->pixel_format == PIXEL_FORMAT_RGBX_8888 || f->pixel_format == PIXEL_FORMAT_BGRA_8888);
     }
+    if (f->reserved & LV_FRAME_GPU_RESOLVE) {
+        return f->nvmap_id != 0 && f->syncpt_id == NvKind_C32_2CRA &&
+               request->fence_count > 0 &&
+               f->width >= 128u && f->width <= 1920u && f->height >= 128u && f->height <= 1080u &&
+               f->pitch >= f->width * 4u && f->pitch <= 16384u &&
+               (f->pixel_format == PIXEL_FORMAT_RGBA_8888 || f->pixel_format == PIXEL_FORMAT_RGBX_8888 ||
+                f->pixel_format == PIXEL_FORMAT_BGRA_8888);
+    }
     return f->width >= 128u && f->width <= 1920u && f->height >= 128u && f->height <= 1080u &&
            f->pitch >= f->width * 4u && f->pitch <= 16384u &&
            (f->pixel_format == PIXEL_FORMAT_RGBA_8888 || f->pixel_format == PIXEL_FORMAT_RGBX_8888 ||
@@ -1314,12 +1322,23 @@ static bool vi_frame_valid(const LvViFrame *request) {
 }
 
 static LvCaptureSurface vi_surface(const LvCapFrame *frame) {
-    const u32 rows = 8u << frame->block_height_log2;
+    if (frame->reserved & LV_FRAME_GPU_RESOLVE) {
+        const u32 pitch = (frame->width * 4u + 255u) & ~255u;
+        return (LvCaptureSurface){
+            .width = frame->width, .height = frame->height, .pitch = pitch,
+            .span = pitch * frame->height,
+            .block_height_log2 = 0u, .id = frame->nvmap_id,
+            .flip_y = 0u, .pitch_linear = true,
+        };
+    }
+    const bool linear = (frame->reserved & LV_FRAME_COMPOSITOR_RGBA) != 0;
+    const u32 rows = linear ? 1u : (8u << frame->block_height_log2);
     return (LvCaptureSurface){
         .width = frame->width, .height = frame->height, .pitch = frame->pitch,
         .span = frame->pitch * ((frame->height + rows - 1u) & ~(rows - 1u)),
-        .block_height_log2 = frame->block_height_log2, .id = frame->nvmap_id,
-        .flip_y = (frame->reserved & 2u) ? 1u : 0u,
+        .block_height_log2 = linear ? 0u : frame->block_height_log2, .id = frame->nvmap_id,
+        .flip_y = linear ? 0u : ((frame->reserved & 2u) ? 1u : 0u),
+        .pitch_linear = linear,
     };
 }
 
@@ -1376,13 +1395,11 @@ static Result vi_read_dmnt(LvGamePipe *pipe, const LvViFrame *request, u64 addre
     return rc;
 }
 
-static bool vi_shared_slot_current(const LvViFrame *request) {
-    const u32 slot = request->frame.nvmap_id - 1u;
+static bool vi_shared_pool_current(const LvViFrame *request) {
     mutexLock(&g_vi_lock);
     const bool current = g_shared_ui_pid == request->process_id &&
                          g_shared_ui_address == request->allocation_address &&
-                         g_shared_ui_generation == request->frame.syncpt_id &&
-                         g_shared_ui_seq[slot] == request->frame.frame_seq;
+                         g_shared_ui_generation == request->frame.syncpt_id;
     mutexUnlock(&g_vi_lock);
     return current;
 }
@@ -1415,7 +1432,7 @@ static Result vi_take_pixels(LvGamePipe *pipe, const LvViFrame *request, const L
 
     *stage = PipeDiagCopy;
     const bool shared_ui = (request->frame.reserved & LV_FRAME_FLAG_SHARED_UI) != 0;
-    if (shared_ui && !vi_shared_slot_current(request)) return KERNELRESULT(TimedOut);
+    if (shared_ui && !vi_shared_pool_current(request)) return KERNELRESULT(TimedOut);
     const u64 start = armGetSystemTick();
     const u64 address = request->allocation_address + request->frame.offset;
     if (pipe->debug.started) {
@@ -1423,7 +1440,46 @@ static Result vi_take_pixels(LvGamePipe *pipe, const LvViFrame *request, const L
     } else {
         rc = vi_read_dmnt(pipe, request, address, surface->span, slot);
     }
-    if (R_SUCCEEDED(rc) && shared_ui && !vi_shared_slot_current(request)) rc = KERNELRESULT(TimedOut);
+    if (R_SUCCEEDED(rc) && shared_ui && !vi_shared_pool_current(request)) rc = KERNELRESULT(TimedOut);
+    *elapsed_us = armTicksToNs(armGetSystemTick() - start) / 1000;
+    return rc;
+}
+
+static Result vi_take_compositor_pixels(LvGamePipe *pipe, const LvCaptureSurface *surface,
+                                        int slot, PipeDiagStage *stage, u64 *elapsed_us) {
+    *stage = PipeDiagCompositorOpen;
+    if (!surface->pitch_linear || !surface->span || surface->span > pipe->capture_bytes ||
+        slot < 0 || slot > 1 || !pipe->capture_memory[slot]) {
+        return MAKERESULT(Module_Libnx, LibnxError_BadInput);
+    }
+    // caps:sc maps the destination buffer via HipcMapAlias; ensure no NvMap pin remains on this slot.
+    game_pipe_unmap_capture_slot(pipe, slot);
+    Result irc = capssc_ensure();
+    if (R_FAILED(irc)) return irc;
+
+    const u64 start = armGetSystemTick();
+    u64 stream_size = 0, stream_w = 0, stream_h = 0;
+    Result rc = capsscOpenRawScreenShotReadStream(&stream_size, &stream_w, &stream_h,
+                                                 ViLayerStack_ApplicationForDebug, 50000000ULL);
+    if (R_FAILED(rc)) {
+        *elapsed_us = armTicksToNs(armGetSystemTick() - start) / 1000;
+        return rc;
+    }
+    *stage = PipeDiagCompositorRead;
+    if (stream_w != surface->width || stream_h != surface->height || stream_size != surface->span) {
+        Result close_rc = capsscCloseRawScreenShotReadStream();
+        if (R_FAILED(close_rc)) capssc_close();
+        *elapsed_us = armTicksToNs(armGetSystemTick() - start) / 1000;
+        return MAKERESULT(Module_Libnx, LibnxError_BadInput);
+    }
+    u64 bytes_read = 0;
+    rc = capsscReadRawScreenShotReadStream(&bytes_read, pipe->capture_memory[slot], surface->span, 0);
+    Result close_rc = capsscCloseRawScreenShotReadStream();
+    if (R_FAILED(close_rc)) capssc_close();
+    if (R_SUCCEEDED(rc) && bytes_read != surface->span) {
+        rc = MAKERESULT(Module_Libnx, LibnxError_BadInput);
+    }
+    if (R_SUCCEEDED(rc) && R_FAILED(close_rc)) rc = close_rc;
     *elapsed_us = armTicksToNs(armGetSystemTick() - start) / 1000;
     return rc;
 }
@@ -1626,11 +1682,12 @@ static bool vi_overlay_refresh(LvGamePipe *pipe, bool applet) {
 static Result vi_convert_pixels(LvGamePipe *pipe, const LvCaptureSurface *surface, u32 format,
                                 int slot, PipeDiagStage *stage) {
     *stage = PipeDiagStaging;
-    armDCacheClean(pipe->capture_memory[slot], surface->span);
+    armDCacheFlush(pipe->capture_memory[slot], surface->span);
     Result rc = 0;
     if (!pipe->capture_iova[slot]) {
+        const NvKind kind = surface->pitch_linear ? NvKind_Pitch : NvKind_Generic_16BX2;
         rc = nvMapCreate(&pipe->capture_map[slot], pipe->capture_memory[slot], pipe->capture_bytes, 0x10000u,
-                         NvKind_Generic_16BX2, true);
+                         kind, true);
         if (R_FAILED(rc)) return rc;
         nvioctl_command_buffer_map src = {.handle = nvMapGetHandle(&pipe->capture_map[slot])};
         rc = nvioctlChannel_MapCommandBuffer(pipe->vic.channel, &src, 1, false);
@@ -1666,8 +1723,8 @@ static Result vi_convert_pixels(LvGamePipe *pipe, const LvCaptureSurface *surfac
             }
         }
     }
-    // dmnt delivers the copy through a normal IPC buffer, which must be unpinned.
-    if (!pipe->debug.started || R_FAILED(rc)) game_pipe_unmap_capture_slot(pipe, slot);
+    // dmnt/caps:sc deliver pixels through normal IPC buffers, which must not stay NvMap-pinned.
+    if (!pipe->debug.started || surface->pitch_linear || R_FAILED(rc)) game_pipe_unmap_capture_slot(pipe, slot);
     return rc;
 }
 
@@ -2089,6 +2146,10 @@ static void video_thread_fn(void *arg) {
     u64 next_init_tick = 0;
     u64 next_salty_tick = 0;
     u64 vi_process = 0;
+    bool vi_compositor = false;
+    bool vi_resolve = false;
+    bool vi_resolve_disabled = false;
+    u32 vi_resolve_fails = 0;
     u64 vi_pipe_start = 0;
     u64 vi_last_copy = 0;
     bool has_last_slot = false;
@@ -2115,6 +2176,10 @@ static void video_thread_fn(void *arg) {
             g_vid_fps_frames = 0; g_vid_fps_tick = 0;
             next_init_tick = 0;
             vi_process = 0;
+            vi_compositor = false;
+            vi_resolve = false;
+            vi_resolve_disabled = false;
+            vi_resolve_fails = 0;
             vi_last_copy = 0;
             has_last_slot = false;
             svcSleepThread(20000000ULL);
@@ -2148,31 +2213,52 @@ static void video_thread_fn(void *arg) {
         u64 now_t = armGetSystemTick();
         Result grc = 0;
         const bool shared_ui = (vi.frame.reserved & LV_FRAME_FLAG_SHARED_UI) != 0;
+        const bool resolve = !vi_resolve_disabled && ((vi.frame.reserved & LV_FRAME_GPU_RESOLVE) != 0);
+        const bool compositor = ((vi.frame.reserved & LV_FRAME_COMPOSITOR_RGBA) != 0) ||
+                                (vi_resolve_disabled && ((vi.frame.reserved & LV_FRAME_GPU_RESOLVE) != 0));
+        if (vi_resolve_disabled && (vi.frame.reserved & LV_FRAME_GPU_RESOLVE)) {
+            vi.frame.width = LV_COMPOSITOR_WIDTH;
+            vi.frame.height = LV_COMPOSITOR_HEIGHT;
+            vi.frame.pitch = LV_COMPOSITOR_WIDTH * 4u;
+            vi.frame.offset = 0;
+            vi.frame.block_height_log2 = 0;
+            vi.frame.pixel_format = PIXEL_FORMAT_RGBA_8888;
+            vi.frame.reserved = LV_FRAME_COMPOSITOR_RGBA;
+        }
         const u64 vi_timeout_ns = shared_ui ? 10000000000ULL :
-            ((vi.frame.reserved & LV_FRAME_FLAG_APPLET) ? 3000000000ULL : 500000000ULL);
+            ((vi.frame.reserved & LV_FRAME_FLAG_APPLET) ? 3000000000ULL : 5000000000ULL);
         if (vi_tick && armTicksToNs(now_t - vi_tick) < vi_timeout_ns) {
-            if (vi_process != vi.process_id) {
+            if (vi_process != vi.process_id || vi_compositor != compositor || vi_resolve != resolve) {
                 vi_encode_drain();
                 game_pipe_close(&g_vi_gpipe);
                 next_init_tick = 0;
                 vi_pipe_start = now_t;
                 vi_last_copy = 0;
                 has_last_slot = false;
+                if (vi_process != vi.process_id) {
+                    vi_resolve_disabled = false;
+                    vi_resolve_fails = 0;
+                }
                 vi_process = vi.process_id;
+                vi_compositor = compositor;
+                vi_resolve = resolve;
                 g_need_headers = true;
                 memset(g_pipe_last_tick, 0, sizeof(g_pipe_last_tick));
+                mutexLock(&g_vi_lock);
+                if (g_vi.latest.process_id == vi_process) g_vi.has_new = true;
+                mutexUnlock(&g_vi_lock);
             }
             if (!vi_pipe_start) vi_pipe_start = now_t;
             g_pipe_run = (u32)(vi.process_id ^ (vi.program_id >> 32) ^ vi.program_id);
             if (now_t < next_init_tick) goto capture_jpeg;
 
             LvCaptureSurface surface = vi_surface(&vi.frame);
-            if (!vi_allocation_valid(&vi, &surface)) {
+            if (!compositor && !resolve && !vi_allocation_valid(&vi, &surface)) {
                 pipe_diag(PipeDiagRegistry, MAKERESULT(Module_Libnx, LibnxError_NotFound), 0,
                           vi.frame.nvmap_id, vi.allocation_size);
                 goto capture_jpeg;
             }
-            if (shared_ui) g_vi_gpipe.vi_direct_state = -1;
+            if (shared_ui || compositor || resolve) g_vi_gpipe.vi_direct_state = -1;
             if (g_vi_gpipe.vi_direct_state == 0) {
                 LvNvencInitReport nv_rep = {.stage = "open_nv", .system_free = UINT64_MAX, .process_free = UINT64_MAX};
                 if (game_pipe_open_nv(&g_vi_gpipe, &nv_rep, &grc)) {
@@ -2193,7 +2279,8 @@ static void video_thread_fn(void *arg) {
                 }
             }
             const bool direct_mode = (g_vi_gpipe.vi_direct_state == 1);
-            if (!direct_mode && !g_vi_gpipe.enc) {
+            if (!direct_mode && !compositor && !resolve &&
+                !g_vi_gpipe.debug.started && !serviceIsActive(&g_vi_gpipe.dmnt)) {
                 grc = lv_game_debug_open(&g_vi_gpipe.debug, vi.process_id, vi.program_id);
                 if (R_FAILED(grc) && !shared_ui && sm_has_service("dmnt:cht")) {
                     Result dmnt_rc = vi_debug_owner(&g_vi_gpipe, &vi);
@@ -2213,7 +2300,8 @@ static void video_thread_fn(void *arg) {
 
             u32 width, height;
             vi_output_size(&cfg, &vi.frame, &width, &height);
-            const u32 capture_bytes = direct_mode ? 0u : ((surface.span + 0xFFFu) & ~0xFFFu);
+            const u32 align_mask = (compositor || resolve) ? 0xFFFFu : 0xFFFu;
+            const u32 capture_bytes = direct_mode ? 0u : ((surface.span + align_mask) & ~align_mask);
             LvNvencInitReport init_report;
             bool init_ok = game_pipe_ensure(&g_vi_gpipe, width, height, cfg.bitrate_mbps, capture_bytes,
                                             &init_report, &grc);
@@ -2283,28 +2371,68 @@ static void video_thread_fn(void *arg) {
                     goto encode_h264;
                 }
                 if (ovl_pending) continue;
-                if (vi_last_copy && armTicksToNs(armGetSystemTick() - vi_last_copy) < 1000000000ULL) continue;
+                if (vi_last_copy && armTicksToNs(armGetSystemTick() - vi_last_copy) < vi_timeout_ns) continue;
                 goto capture_jpeg;
             }
 
             int slot = enc_started ? vi_encode_acquire_slot() : 0;
             if (slot >= 0 && vi_frame_receive(&vi, &ovl_pending, applet)) {
                 frame = vi.frame;
+                if (vi_resolve_disabled && (frame.reserved & LV_FRAME_GPU_RESOLVE)) {
+                    frame.width = LV_COMPOSITOR_WIDTH;
+                    frame.height = LV_COMPOSITOR_HEIGHT;
+                    frame.pitch = LV_COMPOSITOR_WIDTH * 4u;
+                    frame.offset = 0;
+                    frame.block_height_log2 = 0;
+                    frame.pixel_format = PIXEL_FORMAT_RGBA_8888;
+                    frame.reserved = LV_FRAME_COMPOSITOR_RGBA;
+                }
                 u32 offer_w, offer_h;
                 vi_output_size(&cfg, &frame, &offer_w, &offer_h);
                 surface = vi_surface(&frame);
-                const bool ready = vi_process == vi.process_id && offer_w <= g_vi_gpipe.cfg_w &&
-                                   offer_h <= g_vi_gpipe.cfg_h && surface.span <= g_vi_gpipe.capture_bytes;
+                const bool frame_res = !vi_resolve_disabled && ((frame.reserved & LV_FRAME_GPU_RESOLVE) != 0);
+                const bool frame_comp = (frame.reserved & LV_FRAME_COMPOSITOR_RGBA) != 0;
+                const bool ready = vi_process == vi.process_id && vi_compositor == frame_comp &&
+                                   vi_resolve == frame_res &&
+                                   offer_w <= g_vi_gpipe.cfg_w && offer_h <= g_vi_gpipe.cfg_h &&
+                                   surface.span <= g_vi_gpipe.capture_bytes;
                 PipeDiagStage stage = PipeDiagRegistry;
                 u64 fence_us = 0, elapsed_us = 0;
-                grc = ready ? vi_take_pixels(&g_vi_gpipe, &vi, &surface, slot, &stage, &fence_us, &elapsed_us)
-                            : MAKERESULT(Module_Libnx, LibnxError_BadInput);
-                vi_frame_release(grc);
-                if (stage == PipeDiagFence || stage == PipeDiagCopy) {
-                    pipe_diag(PipeDiagFence, stage == PipeDiagFence ? grc : 0, fence_us,
-                              vi.fence_count, vi.fences[0].id);
+                if (frame_res) {
+                    const u64 started = armGetSystemTick();
+                    LvResolveStage rstage = LvResolveImport;
+                    if (ready) game_pipe_unmap_capture_slot(&g_vi_gpipe, slot);
+                    grc = ready ? lv_resolve_c32(&vi, &surface, g_vi_gpipe.capture_memory[slot],
+                                                 g_vi_gpipe.capture_bytes, &rstage)
+                                : MAKERESULT(Module_Libnx, LibnxError_BadInput);
+                    elapsed_us = armTicksToNs(armGetSystemTick() - started) / 1000ULL;
+                    vi_frame_release(grc);
+                    if (ready) pipe_diag(PipeDiagResolve, grc, elapsed_us, (u32)rstage, frame.nvmap_id);
+                    if (R_SUCCEEDED(grc)) {
+                        vi_resolve_fails = 0;
+                    } else if (ready && ++vi_resolve_fails >= 3) {
+                        vi_resolve_disabled = true;
+                        vi_encode_drain();
+                        game_pipe_close(&g_vi_gpipe);
+                        has_last_slot = false;
+                        continue;
+                    }
+                } else if (frame_comp) {
+                    grc = ready ? vi_take_compositor_pixels(&g_vi_gpipe, &surface, slot, &stage, &elapsed_us)
+                                : MAKERESULT(Module_Libnx, LibnxError_BadInput);
+                    frame.pts_us = armTicksToNs(armGetSystemTick()) / 1000ULL;
+                    vi_frame_release(grc);
+                    if (ready) pipe_diag(stage, grc, elapsed_us, frame.width, surface.span);
+                } else {
+                    grc = ready ? vi_take_pixels(&g_vi_gpipe, &vi, &surface, slot, &stage, &fence_us, &elapsed_us)
+                                : MAKERESULT(Module_Libnx, LibnxError_BadInput);
+                    vi_frame_release(grc);
+                    if (stage == PipeDiagFence || stage == PipeDiagCopy) {
+                        pipe_diag(PipeDiagFence, stage == PipeDiagFence ? grc : 0, fence_us,
+                                  vi.fence_count, vi.fences[0].id);
+                    }
+                    if (ready && stage != PipeDiagFence) pipe_diag(stage, grc, elapsed_us, frame.nvmap_id, surface.span);
                 }
-                if (ready && stage != PipeDiagFence) pipe_diag(stage, grc, elapsed_us, frame.nvmap_id, surface.span);
                 if (R_FAILED(grc) && ready && stage == PipeDiagCopy && has_last_slot && last_slot == slot) {
                     has_last_slot = false;
                 }
@@ -2331,7 +2459,7 @@ static void video_thread_fn(void *arg) {
                         }
                     }
                 }
-            } else if (applet && (ovl_updated || ovl_pending) && has_last_slot) {
+            } else if ((ovl_updated || ovl_pending) && has_last_slot) {
                 /* Re-composite the cached primary frame when an overlay updates on a static HOME Menu. */
                 if (ovl_pending) vi_overlay_refresh(&g_vi_gpipe, applet);
                 vi_encode_drain();
@@ -2348,6 +2476,10 @@ static void video_thread_fn(void *arg) {
             goto capture_jpeg;
         }
         vi_process = 0;
+        vi_compositor = false;
+        vi_resolve = false;
+        vi_resolve_disabled = false;
+        vi_resolve_fails = 0;
         vi_pipe_start = 0;
         has_last_slot = false;
 

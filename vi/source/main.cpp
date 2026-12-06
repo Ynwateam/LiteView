@@ -192,6 +192,293 @@ namespace {
         R_RETURN(rc);
     }
 
+    os::SdkMutex raw_ss_lock;
+    bool raw_ss_enabled = false;
+    u64 raw_ss_retry_tick = 0;
+
+    bool DecodeAdrpLdrAddress(const u32 *insns, size_t ldr_idx, u64 window_base, u64 *out_addr) {
+        const u32 ldr = insns[ldr_idx];
+        // ldr x0, [xRn, #uimm12 * 8]
+        if ((ldr & 0xffc0001fu) != 0xf9400000u) return false;
+        const u32 rn = (ldr >> 5) & 0x1fu;
+        const u64 uimm = static_cast<u64>((ldr >> 10) & 0xfffu) << 3;
+        for (size_t back = 1; back <= 8 && ldr_idx >= back; ++back) {
+            const size_t adrp_idx = ldr_idx - back;
+            const u32 adrp = insns[adrp_idx];
+            if ((adrp & 0x9f00001fu) == (0x90000000u | rn)) {
+                const u64 adrp_pc = window_base + static_cast<u64>(adrp_idx) * 4u;
+                const u32 imm21_raw = (((adrp >> 5) & 0x7ffffu) << 2) | ((adrp >> 29) & 0x3u);
+                const s64 imm21 = static_cast<s64>(static_cast<s32>(imm21_raw << 11) >> 11);
+                const u64 page = (adrp_pc & ~UINT64_C(0xfff)) + static_cast<u64>(imm21 << 12);
+                *out_addr = page + uimm;
+                return true;
+            }
+            // Abort if rn was clobbered by another instruction writing to xRn.
+            if (rn != 31u && (adrp & 0x1fu) == rn && (adrp & 0x1f000000u) != 0x10000000u) break;
+        }
+        return false;
+    }
+
+    bool FindViDebugFlagPointer(Handle dbg, u64 *out_ptr_addr) {
+        static u32 chunk[1024];
+        u32 prev_insn = 0;
+        u64 prev_addr = 0;
+        for (u64 at = 0, count = 0; count < 4096; ++count) {
+            ::MemoryInfo info{};
+            u32 pages = 0;
+            if (R_FAILED(::svcQueryDebugProcessMemory(&info, &pages, dbg, at))) break;
+            if (info.addr && info.size >= 8u && info.type == MemType_CodeStatic &&
+                (info.perm & Perm_Rx) == Perm_Rx) {
+                prev_insn = 0;
+                prev_addr = 0;
+                for (u64 off = 0; off + 4u <= info.size; off += sizeof(chunk)) {
+                    const u64 bytes = std::min<u64>(sizeof(chunk), (info.size - off) & ~UINT64_C(3));
+                    if (bytes < 4u) break;
+                    if (R_FAILED(::svcReadDebugProcessMemory(chunk, dbg, info.addr + off, bytes))) break;
+                    const size_t n = static_cast<size_t>(bytes / 4u);
+                    for (size_t i = 0; i < n; ++i) {
+                        const u32 insn = chunk[i];
+                        const u64 cur_addr = info.addr + off + static_cast<u64>(i) * 4u;
+                        if (prev_insn == 0x528d19c0u && insn == 0x72a000c0u) {
+                            // Found mov w0, #0x68ce; movk w0, #0x6, lsl #16 at prev_addr.
+                            const u64 hit_addr = prev_addr;
+                            const u64 win_start = (hit_addr >= info.addr + 256u) ? (hit_addr - 256u) : info.addr;
+                            u32 win[64]{};
+                            const u64 win_bytes = hit_addr - win_start;
+                            if (win_bytes >= 12u && win_bytes <= sizeof(win) &&
+                                R_SUCCEEDED(::svcReadDebugProcessMemory(win, dbg, win_start, win_bytes))) {
+                                const size_t wn = static_cast<size_t>(win_bytes / 4u);
+                                for (size_t k = wn; k-- > 1;) {
+                                    const u32 tbz = win[k];
+                                    // tbz w0, #0, label
+                                    if ((tbz & 0xfff8001fu) != 0x36000000u) continue;
+                                    const s64 imm14 = static_cast<s64>(static_cast<s32>(tbz << 13) >> 18);
+                                    const u64 tbz_pc = win_start + static_cast<u64>(k) * 4u;
+                                    if (tbz_pc + static_cast<u64>(imm14 * 4) != hit_addr) continue;
+
+                                    const u32 bl = win[k - 1];
+                                    if ((bl & 0xfc000000u) != 0x94000000u) continue;
+                                    const s64 imm26 = static_cast<s64>(static_cast<s32>(bl << 6) >> 6);
+                                    const u64 bl_pc = win_start + static_cast<u64>(k - 1) * 4u;
+                                    const u64 target = bl_pc + static_cast<u64>(imm26 * 4);
+                                    u32 callee[2]{};
+                                    if (R_FAILED(::svcReadDebugProcessMemory(callee, dbg, target, sizeof(callee)))) continue;
+                                    // ldrb w0, [x0, #1]; ret
+                                    if (callee[0] != 0x39400400u || callee[1] != 0xd65f03c0u) continue;
+
+                                    if (k >= 2 && DecodeAdrpLdrAddress(win, k - 2, win_start, out_ptr_addr)) {
+                                        return true;
+                                    }
+                                }
+                            }
+                        }
+                        prev_insn = insn;
+                        prev_addr = cur_addr;
+                    }
+                }
+            }
+            if (info.size > UINT64_MAX - info.addr || info.addr + info.size <= at) break;
+            at = info.addr + info.size;
+        }
+        return false;
+    }
+
+    bool EnsureRawScreenshotEnabled(u64 now) {
+        std::scoped_lock lk(raw_ss_lock);
+        if (raw_ss_enabled) return true;
+        if (now < raw_ss_retry_tick) return false;
+        raw_ss_retry_tick = now + armNsToTicks(1000000000ULL);
+
+        os::ProcessId vi_pid{};
+        Result rc = pmdmntInitialize();
+        if (R_FAILED(rc)) {
+            Log("raw_ss_unlock step=pm_init rc=%08x\n", rc.GetValue());
+            return false;
+        }
+        rc = pm::dmnt::GetProcessId(&vi_pid, ncm::ProgramId{LV_SYSTEM_VI_PROGRAM_ID});
+        pmdmntExit();
+        if (R_FAILED(rc)) {
+            Log("raw_ss_unlock step=pm_pid rc=%08x\n", rc.GetValue());
+            return false;
+        }
+
+        Handle dbg = INVALID_HANDLE;
+        rc = ::svcDebugActiveProcess(&dbg, vi_pid.value);
+        if (R_FAILED(rc)) {
+            Log("raw_ss_unlock step=dbg_attach pid=%llu rc=%08x\n",
+                static_cast<unsigned long long>(vi_pid.value), rc.GetValue());
+            return false;
+        }
+
+        const char *fail_step = nullptr;
+        Result fail_rc = ResultSuccess();
+        u64 ptr_addr = 0;
+        u64 info_addr = 0;
+        u8 old_flag = 0;
+        u8 new_flag = 0;
+        {
+            ON_SCOPE_EXIT { ::svcCloseHandle(dbg); };
+            if (!FindViDebugFlagPointer(dbg, &ptr_addr)) {
+                fail_step = "pattern";
+            } else if (R_FAILED(fail_rc = ::svcReadDebugProcessMemory(&info_addr, dbg, ptr_addr, sizeof(info_addr)))) {
+                fail_step = "read_ptr";
+            } else if (!info_addr) {
+                fail_step = "null_ptr";
+            } else {
+                ::MemoryInfo mem{};
+                u32 pages = 0;
+                if (R_FAILED(fail_rc = ::svcQueryDebugProcessMemory(&mem, &pages, dbg, info_addr + 1u))) {
+                    fail_step = "query_flag";
+                } else if ((mem.perm & Perm_Rw) != Perm_Rw || (mem.perm & Perm_X)) {
+                    fail_step = "flag_perm";
+                } else if (R_FAILED(fail_rc = ::svcReadDebugProcessMemory(&old_flag, dbg, info_addr + 1u, 1u))) {
+                    fail_step = "read_flag";
+                } else if (old_flag == 1u) {
+                    new_flag = old_flag;
+                } else {
+                    const u8 one = 1u;
+                    if (R_FAILED(fail_rc = ::svcWriteDebugProcessMemory(dbg, &one, info_addr + 1u, 1u))) {
+                        fail_step = "write_flag";
+                    } else if (R_FAILED(fail_rc = ::svcReadDebugProcessMemory(&new_flag, dbg, info_addr + 1u, 1u))) {
+                        fail_step = "verify_flag";
+                    } else if (new_flag != 1u) {
+                        fail_step = "verify_val";
+                    }
+                }
+            }
+        }
+
+        if (fail_step) {
+            Log("raw_ss_unlock step=%s pid=%llu ptr=%llx info=%llx old=%u new=%u rc=%08x\n",
+                fail_step, static_cast<unsigned long long>(vi_pid.value),
+                static_cast<unsigned long long>(ptr_addr), static_cast<unsigned long long>(info_addr),
+                old_flag, new_flag, fail_rc.GetValue());
+            return false;
+        }
+        raw_ss_enabled = true;
+        Log("raw_ss_unlock ok pid=%llu ptr=%llx info=%llx old=%u new=%u\n",
+            static_cast<unsigned long long>(vi_pid.value),
+            static_cast<unsigned long long>(ptr_addr), static_cast<unsigned long long>(info_addr),
+            old_flag, new_flag);
+        return true;
+    }
+
+    os::SdkMutex nvmap_remote_lock;
+    bool nvmap_remote_enabled = false;
+    u64 nvmap_remote_retry_tick = 0;
+
+    bool FindNvServicesPatchSite(Handle dbg, u64 *out_patch_addr, u32 *out_patch_insn) {
+        static u32 chunk[1024];
+        for (u64 at = 0, count = 0; count < 4096; ++count) {
+            ::MemoryInfo info{};
+            u32 pages = 0;
+            if (R_FAILED(::svcQueryDebugProcessMemory(&info, &pages, dbg, at))) break;
+            if (info.addr && info.size >= 24u && info.type == MemType_CodeStatic &&
+                (info.perm & Perm_Rx) == Perm_Rx) {
+                for (u64 off = 0; off + 24u <= info.size;) {
+                    const u64 bytes = std::min<u64>(sizeof(chunk), (info.size - off) & ~UINT64_C(3));
+                    if (bytes < 24u) break;
+                    if (R_FAILED(::svcReadDebugProcessMemory(chunk, dbg, info.addr + off, bytes))) break;
+                    const size_t n = static_cast<size_t>(bytes / 4u);
+                    for (size_t i = 0; i + 5u < n; ++i) {
+                        if (chunk[i] != 0xb9405ea8u || chunk[i + 1] != 0xb9428269u ||
+                            chunk[i + 2] != 0x6b09011fu || chunk[i + 4] != 0xb94062a8u) {
+                            continue;
+                        }
+                        const u32 beq = chunk[i + 3];
+                        const u32 tbnz = chunk[i + 5];
+                        if ((beq & 0xff00001fu) != 0x54000000u) continue;
+                        const s64 beq_off = static_cast<s64>(static_cast<s32>(beq << 8) >> 13);
+                        const u64 beq_pc = info.addr + off + static_cast<u64>(i + 3u) * 4u;
+                        const u64 tbnz_pc = info.addr + off + static_cast<u64>(i + 5u) * 4u;
+                        if ((tbnz & 0xfc000000u) == 0x14000000u) {
+                            // Already patched to unconditional branch b target.
+                            const s64 b_off = static_cast<s64>(static_cast<s32>(tbnz << 6) >> 6);
+                            if (beq_pc + static_cast<u64>(beq_off * 4) == tbnz_pc + static_cast<u64>(b_off * 4)) {
+                                *out_patch_addr = tbnz_pc;
+                                *out_patch_insn = tbnz;
+                                return true;
+                            }
+                            continue;
+                        }
+                        if ((tbnz & 0xfff8001fu) != 0x37480008u) continue;
+                        const s64 tbnz_off = static_cast<s64>(static_cast<s32>(tbnz << 13) >> 18);
+                        if (beq_pc + static_cast<u64>(beq_off * 4) != tbnz_pc + static_cast<u64>(tbnz_off * 4)) continue;
+                        *out_patch_addr = tbnz_pc;
+                        *out_patch_insn = 0x14000000u | (static_cast<u32>(tbnz_off) & 0x03ffffffu);
+                        return true;
+                    }
+                    if (off + bytes >= info.size) break;
+                    off += bytes - 20u;
+                }
+            }
+            if (info.size > UINT64_MAX - info.addr || info.addr + info.size <= at) break;
+            at = info.addr + info.size;
+        }
+        return false;
+    }
+
+    bool EnsureNvMapRemoteEnabled(u64 now) {
+        std::scoped_lock lk(nvmap_remote_lock);
+        if (nvmap_remote_enabled) return true;
+        if (now < nvmap_remote_retry_tick) return false;
+        nvmap_remote_retry_tick = now + armNsToTicks(1000000000ULL);
+
+        os::ProcessId nv_pid{};
+        Result rc = pmdmntInitialize();
+        if (R_FAILED(rc)) {
+            Log("nvmap_remote_unlock step=pm_init rc=%08x\n", rc.GetValue());
+            return false;
+        }
+        rc = pm::dmnt::GetProcessId(&nv_pid, ncm::ProgramId{LV_SYSTEM_NVSERVICES_PROGRAM_ID});
+        pmdmntExit();
+        if (R_FAILED(rc)) {
+            Log("nvmap_remote_unlock step=pm_pid rc=%08x\n", rc.GetValue());
+            return false;
+        }
+
+        Handle dbg = INVALID_HANDLE;
+        rc = ::svcDebugActiveProcess(&dbg, nv_pid.value);
+        if (R_FAILED(rc)) {
+            Log("nvmap_remote_unlock step=dbg_attach pid=%llu rc=%08x\n",
+                static_cast<unsigned long long>(nv_pid.value), rc.GetValue());
+            return false;
+        }
+
+        const char *fail_step = nullptr;
+        Result fail_rc = ResultSuccess();
+        u64 patch_addr = 0;
+        u32 old_insn = 0, want_insn = 0, new_insn = 0;
+        {
+            ON_SCOPE_EXIT { ::svcCloseHandle(dbg); };
+            if (!FindNvServicesPatchSite(dbg, &patch_addr, &want_insn)) {
+                fail_step = "pattern";
+            } else if (R_FAILED(fail_rc = ::svcReadDebugProcessMemory(&old_insn, dbg, patch_addr, sizeof(old_insn)))) {
+                fail_step = "read_insn";
+            } else if (old_insn == want_insn) {
+                new_insn = old_insn;
+            } else if (R_FAILED(fail_rc = ::svcWriteDebugProcessMemory(dbg, &want_insn, patch_addr, sizeof(want_insn)))) {
+                fail_step = "write_insn";
+            } else if (R_FAILED(fail_rc = ::svcReadDebugProcessMemory(&new_insn, dbg, patch_addr, sizeof(new_insn)))) {
+                fail_step = "verify_insn";
+            } else if (new_insn != want_insn) {
+                fail_step = "verify_val";
+            }
+        }
+
+        if (fail_step) {
+            Log("nvmap_remote_unlock step=%s pid=%llu addr=%llx old=%08x want=%08x new=%08x rc=%08x\n",
+                fail_step, static_cast<unsigned long long>(nv_pid.value),
+                static_cast<unsigned long long>(patch_addr), old_insn, want_insn, new_insn, fail_rc.GetValue());
+            return false;
+        }
+        nvmap_remote_enabled = true;
+        Log("nvmap_remote_unlock ok pid=%llu addr=%llx old=%08x new=%08x\n",
+            static_cast<unsigned long long>(nv_pid.value),
+            static_cast<unsigned long long>(patch_addr), old_insn, new_insn);
+        return true;
+    }
+
     struct ViServerOptions : sf::hipc::DefaultServerManagerOptions {
         static constexpr size_t PointerBufferSize = 0x1000;
         static constexpr size_t MaxDomains = 16;
@@ -456,7 +743,7 @@ namespace {
             const bool is_overlay = (m_client_info.program_id.value == OverlayProgramId);
             const bool is_applet = IsTargetApplet(m_client_info.program_id);
             if (!entry || frame.fence_count > LV_VI_MAX_FENCES ||
-                (!frame.fence_count && !is_overlay && !is_applet) || frame.transform != 0) {
+                (!frame.fence_count && !is_overlay && !is_applet)) {
                 if (++capture_skipped <= 2) {
                     Log("capture_skipped tid=%016llx producer=%d slot=%u registered=%u fences=%u transform=%u\n",
                         static_cast<unsigned long long>(m_client_info.program_id.value), id, frame.slot,
@@ -465,9 +752,82 @@ namespace {
                 return;
             }
             const auto &buffer = entry->buffer;
+            if (buffer.layout == NvLayout_BlockLinear && buffer.kind != NvKind_Generic_16BX2 &&
+                ncm::IsApplicationId(m_client_info.program_id)) {
+                const u32 cap_w = frame.crop[2] ? frame.crop[2] : buffer.width;
+                const u32 cap_h = frame.crop[3] ? frame.crop[3] : buffer.height;
+                const bool nvmap_ok = (buffer.kind == NvKind_C32_2CRA) && EnsureNvMapRemoteEnabled(tick);
+                if (nvmap_ok && frame.fence_count > 0 && frame.transform == 0 &&
+                    !frame.crop[0] && !frame.crop[1] &&
+                    cap_w >= 64u && cap_w <= buffer.width && cap_h >= 16u && cap_h <= buffer.height) {
+                    EnsureRawScreenshotEnabled(tick);
+                    LvViFrame request{};
+                    request.program_id = m_client_info.program_id.value;
+                    request.process_id = static_cast<u64>(m_client_info.process_id);
+                    request.frame = {
+                        .magic = LV_CAP_MAGIC,
+                        .nvmap_id = buffer.id,
+                        .syncpt_id = buffer.kind,
+                        .syncpt_val = 0,
+                        .width = cap_w,
+                        .height = cap_h,
+                        .pitch = buffer.pitch,
+                        .offset = buffer.offset,
+                        .block_height_log2 = buffer.height_log2,
+                        .pixel_format = buffer.format,
+                        .frame_seq = ++capture_sequence,
+                        .pts_us = armTicksToNs(tick) / 1000,
+                        .reserved = LV_FRAME_GPU_RESOLVE | LV_FRAME_READ_LEASE,
+                    };
+                    request.fence_count = frame.fence_count;
+                    for (u32 i = 0; i < frame.fence_count; ++i) {
+                        request.fences[i] = {frame.fences[i].id, frame.fences[i].value};
+                    }
+                    const Result rc = Capture(request, tick);
+                    if (++capture_attempted == 1 || capture_attempted % 120 == 0) {
+                        Log("capture_resolve tid=%016llx producer=%d slot=%u kind=%u result=%08x us=%llu\n",
+                            static_cast<unsigned long long>(request.program_id), id, frame.slot, buffer.kind,
+                            rc.GetValue(),
+                            static_cast<unsigned long long>(armTicksToNs(armGetSystemTick() - tick) / 1000));
+                    }
+                    return;
+                }
+                const bool unlocked = EnsureRawScreenshotEnabled(tick);
+                if (!unlocked) return;
+                LvViFrame request{};
+                request.program_id = m_client_info.program_id.value;
+                request.process_id = static_cast<u64>(m_client_info.process_id);
+                request.frame = {
+                    .magic = LV_CAP_MAGIC,
+                    .nvmap_id = 1u,
+                    .syncpt_id = buffer.kind,
+                    .syncpt_val = 0,
+                    .width = LV_COMPOSITOR_WIDTH,
+                    .height = LV_COMPOSITOR_HEIGHT,
+                    .pitch = LV_COMPOSITOR_WIDTH * 4u,
+                    .offset = 0,
+                    .block_height_log2 = 0,
+                    .pixel_format = PIXEL_FORMAT_RGBA_8888,
+                    .frame_seq = ++capture_sequence,
+                    .pts_us = armTicksToNs(tick) / 1000,
+                    .reserved = LV_FRAME_COMPOSITOR_RGBA,
+                };
+                const Result rc = Capture(request, tick);
+                if (++capture_attempted == 1 || capture_attempted % 120 == 0) {
+                    Log("capture_compositor tid=%016llx producer=%d slot=%u kind=%u result=%08x us=%llu\n",
+                        static_cast<unsigned long long>(request.program_id), id, frame.slot, buffer.kind,
+                        rc.GetValue(),
+                        static_cast<unsigned long long>(armTicksToNs(armGetSystemTick() - tick) / 1000));
+                }
+                return;
+            }
+            if (ncm::IsApplicationId(m_client_info.program_id)) {
+                EnsureNvMapRemoteEnabled(tick);
+            }
             const u32 cap_w = frame.crop[2] ? frame.crop[2] : buffer.width;
             const u32 cap_h = frame.crop[3] ? frame.crop[3] : buffer.height;
-            if (buffer.layout != NvLayout_BlockLinear || buffer.kind != NvKind_Generic_16BX2 ||
+            if ((frame.transform != 0 && frame.transform != 2) ||
+                buffer.layout != NvLayout_BlockLinear || buffer.kind != NvKind_Generic_16BX2 ||
                 frame.crop[0] || frame.crop[1] ||
                 cap_w < 64u || cap_w > buffer.width || cap_h < 16u || cap_h > buffer.height) {
                 if (++capture_skipped <= 2) {
@@ -487,6 +847,7 @@ namespace {
                 request.allocation_size = allocation.size;
             }
             uint64_t flags = 0;
+            if (frame.transform == 2) flags |= LV_FRAME_FLAG_FLIP_Y;
             if (is_overlay) flags |= LV_FRAME_FLAG_OVERLAY;
             if (is_applet)  flags |= LV_FRAME_FLAG_APPLET;
             request.frame = {

@@ -211,6 +211,7 @@ enum {
     NSButton *_muteButton;
     NSButton *_oledButton;
     NSButton *_smaaButton;
+    NSButton *_fgButton;
     NSButton *_hudButton;
     NSMenu *_mouseSensitivityMenu;
     NSMutableArray<NSMenuItem *> *_modeMenuItems;
@@ -220,6 +221,7 @@ enum {
     NSMenuItem *_gamepadsItem;
     NSMenuItem *_oledMenuItem;
     NSMenuItem *_smaaMenuItem;
+    NSMenuItem *_fgMenuItem;
     NSMenuItem *_hudMenuItem;
     NSMenuItem *_muteMenuItem;
     NSMenuItem *_gamepadStatusItem;
@@ -423,8 +425,9 @@ enum {
     NSString *res = _screen.resolutionSummary;
     NSString *resPart = res.length ? [NSString stringWithFormat:@" · %@", res] : @"";
     if (_usingUSB && codec.length) {
-        double fps = rxFps > 0.5 ? rxFps : renderFps;
-        _statsHudLabel.stringValue = [NSString stringWithFormat:@"%@%@ · %.1f к/с · %.1f Мбит/с", codec, resPart, fps, mbps];
+        double fps = (_screen.frameGenEnabled && renderFps > 0.5) ? renderFps : (rxFps > 0.5 ? rxFps : renderFps);
+        NSString *fgTag = _screen.frameGenEnabled ? @" · FG 2×" : @"";
+        _statsHudLabel.stringValue = [NSString stringWithFormat:@"%@%@%@ · %.1f к/с · %.1f Мбит/с", codec, resPart, fgTag, fps, mbps];
     } else if (_usingUSB) {
         _statsHudLabel.stringValue = res.length
             ? [NSString stringWithFormat:@"USB · %@ · ожидание потока", res]
@@ -460,15 +463,18 @@ enum {
     NSInteger m = _screen.mode;
     BOOL oled = _screen.oledColors;
     BOOL smaa = _screen.smaaEnabled;
+    BOOL fg = _screen.frameGenEnabled;
     _modes.selectedSegment = m;
     _oledButton.state = oled ? NSControlStateValueOn : NSControlStateValueOff;
     _smaaButton.state = smaa ? NSControlStateValueOn : NSControlStateValueOff;
+    _fgButton.state = fg ? NSControlStateValueOn : NSControlStateValueOff;
     _hudButton.state = _statsHudVisible ? NSControlStateValueOn : NSControlStateValueOff;
     for (NSMenuItem *item in _modeMenuItems) {
         item.state = (item.tag == m) ? NSControlStateValueOn : NSControlStateValueOff;
     }
     _oledMenuItem.state = oled ? NSControlStateValueOn : NSControlStateValueOff;
     _smaaMenuItem.state = smaa ? NSControlStateValueOn : NSControlStateValueOff;
+    _fgMenuItem.state = fg ? NSControlStateValueOn : NSControlStateValueOff;
     _hudMenuItem.state = _statsHudVisible ? NSControlStateValueOn : NSControlStateValueOff;
     _muteMenuItem.state = self.soundMuted ? NSControlStateValueOn : NSControlStateValueOff;
     _muteButton.state = self.soundMuted ? NSControlStateValueOn : NSControlStateValueOff;
@@ -531,7 +537,7 @@ enum {
     [self updateModeUI];
     if (showHUD) {
         [self showHUDTitle:[LVScreen modeTitle:mode]
-                  subtitle:[LVScreen modeSubtitle:mode oled:_screen.oledColors smaa:_screen.smaaEnabled]
+                  subtitle:[LVScreen modeSubtitle:mode oled:_screen.oledColors smaa:_screen.smaaEnabled frameGen:_screen.frameGenEnabled]
                     symbol:[LVApp symbolForMode:mode]];
     }
 }
@@ -541,7 +547,7 @@ enum {
     [self updateModeUI];
     if (showHUD) {
         [self showHUDTitle:(oled ? @"3 · OLED Цвета: Вкл" : @"3 · OLED Цвета: Выкл")
-                  subtitle:[LVScreen modeSubtitle:_screen.mode oled:oled smaa:_screen.smaaEnabled]
+                  subtitle:[LVScreen modeSubtitle:_screen.mode oled:oled smaa:_screen.smaaEnabled frameGen:_screen.frameGenEnabled]
                     symbol:@"sun.max.fill"];
     }
 }
@@ -550,9 +556,20 @@ enum {
     _screen.smaaEnabled = smaa;
     [self updateModeUI];
     if (showHUD) {
-        [self showHUDTitle:(smaa ? @"4 · SMAA: Вкл" : @"4 · SMAA: Выкл")
-                  subtitle:[LVScreen modeSubtitle:_screen.mode oled:_screen.oledColors smaa:smaa]
+        [self showHUDTitle:(smaa ? @"4 · TAA + SMAA: Вкл" : @"4 · TAA + SMAA: Выкл")
+                  subtitle:[LVScreen modeSubtitle:_screen.mode oled:_screen.oledColors smaa:smaa frameGen:_screen.frameGenEnabled]
                     symbol:@"sparkles"];
+    }
+}
+
+- (void)setFrameGen:(BOOL)fg showHUD:(BOOL)showHUD {
+    _screen.frameGenEnabled = fg;
+    [self updateModeUI];
+    [self updateStatsHUD];
+    if (showHUD) {
+        [self showHUDTitle:(fg ? @"5 · FrameGen 2×: Вкл" : @"5 · FrameGen 2×: Выкл")
+                  subtitle:[LVScreen modeSubtitle:_screen.mode oled:_screen.oledColors smaa:_screen.smaaEnabled frameGen:fg]
+                    symbol:@"waveform.path.ecg"];
     }
 }
 
@@ -680,8 +697,10 @@ enum {
     [view addItem:[NSMenuItem separatorItem]];
     _oledMenuItem = [view addItemWithTitle:@"3 · OLED Цвета" action:@selector(toggleOLED:) keyEquivalent:@"3"];
     _oledMenuItem.target = self;
-    _smaaMenuItem = [view addItemWithTitle:@"4 · SMAA" action:@selector(toggleSMAA:) keyEquivalent:@"4"];
+    _smaaMenuItem = [view addItemWithTitle:@"4 · TAA + SMAA" action:@selector(toggleSMAA:) keyEquivalent:@"4"];
     _smaaMenuItem.target = self;
+    _fgMenuItem = [view addItemWithTitle:@"5 · FrameGen 2×" action:@selector(toggleFrameGen:) keyEquivalent:@"5"];
+    _fgMenuItem.target = self;
     _hudMenuItem = [view addItemWithTitle:@"0 · HUD (FPS и битрейт)" action:@selector(toggleStatsHUD:) keyEquivalent:@"0"];
     _hudMenuItem.target = self;
     _muteMenuItem = [view addItemWithTitle:@"Выключить звук" action:@selector(toggleMute:) keyEquivalent:@"m"];
@@ -758,9 +777,13 @@ enum {
     [_oledButton setButtonType:NSButtonTypePushOnPushOff];
     _oledButton.bezelStyle = NSBezelStyleRounded;
 
-    _smaaButton = [NSButton buttonWithTitle:@"4 · SMAA" target:self action:@selector(toggleSMAA:)];
+    _smaaButton = [NSButton buttonWithTitle:@"4 · TAA+SMAA" target:self action:@selector(toggleSMAA:)];
     [_smaaButton setButtonType:NSButtonTypePushOnPushOff];
     _smaaButton.bezelStyle = NSBezelStyleRounded;
+
+    _fgButton = [NSButton buttonWithTitle:@"5 · FG 2×" target:self action:@selector(toggleFrameGen:)];
+    [_fgButton setButtonType:NSButtonTypePushOnPushOff];
+    _fgButton.bezelStyle = NSBezelStyleRounded;
 
     _hudButton = [NSButton buttonWithTitle:@"0 · HUD" target:self action:@selector(toggleStatsHUD:)];
     [_hudButton setButtonType:NSButtonTypePushOnPushOff];
@@ -768,7 +791,7 @@ enum {
 
     NSStackView *controls = [NSStackView stackViewWithViews:@[
         _demoButton, _usbButton, file, _homeButton, _controlsButton, _captureButton, _muteButton,
-        _modes, _oledButton, _smaaButton, _hudButton
+        _modes, _oledButton, _smaaButton, _fgButton, _hudButton
     ]];
     _controls = controls;
     controls.spacing = 6;
@@ -831,6 +854,7 @@ enum {
             case 20: case 85: key = 3; break;
             case 21: case 86: key = 4; break;
             case 23: case 87: key = 5; break;
+            case 22: case 88: key = 6; break;
             default: break;
         }
         if (key >= 0 && event.type == NSEventTypeKeyUp && (videoKeysHeld & (1u << key))) {
@@ -849,7 +873,8 @@ enum {
                     case 2: [strong selectMode:LVUpscaleModeUltraM4 showHUD:YES]; break;
                     case 3: [strong toggleOLED:nil]; break;
                     case 4: [strong toggleSMAA:nil]; break;
-                    case 5: [strong->_window toggleFullScreen:nil]; break;
+                    case 5: [strong toggleFrameGen:nil]; break;
+                    case 6: [strong->_window toggleFullScreen:nil]; break;
                 }
             }
             return nil;
@@ -1167,6 +1192,7 @@ enum {
 - (void)mode:(id)sender { [self selectMode:_modes.selectedSegment showHUD:YES]; }
 - (void)toggleOLED:(id)sender { [self setOled:!_screen.oledColors showHUD:YES]; }
 - (void)toggleSMAA:(id)sender { [self setSmaa:!_screen.smaaEnabled showHUD:YES]; }
+- (void)toggleFrameGen:(id)sender { [self setFrameGen:!_screen.frameGenEnabled showHUD:YES]; }
 - (void)toggleStatsHUD:(id)sender { [self setStatsHudVisible:!_statsHudVisible showHUD:YES]; }
 - (void)toggleMute:(id)sender {
     BOOL muted = !self.soundMuted;

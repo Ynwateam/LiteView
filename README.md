@@ -1,101 +1,53 @@
 # LiteView
 
-Низколатентный USB-стриминг экрана и звука с **Nintendo Switch / Switch Lite** (Atmosphère) на **Mac** с аппаратным кодированием **NVENC H.264**, аппаратным декодированием **VideoToolbox** и апскейлом **MetalFX + SMAA + RCAS** на Apple Silicon, а также передачей геймпадов, клавиатуры и мыши обратно на Switch.
+Низколатентный USB-стриминг экрана и звука с **Nintendo Switch / Switch Lite** (Atmosphère) на **Mac** (Apple Silicon) с аппаратным кодированием **NVENC H.264**, аппаратным декодированием **VideoToolbox**, апскейлом **MetalFX + SMAA + RCAS**, **FrameGen 2×** и передачей геймпадов (включая гироскоп и вибрацию), клавиатуры и мыши обратно на Switch.
+
+---
+
+## Быстрая установка (2 минуты)
+
+Скачайте два файла со страницы **[Releases](https://github.com/Ynwateam/LiteView/releases)**:
+
+### 1. Mac — `LiteView-v1.1.0-macOS-arm64.dmg`
+1. Откройте `.dmg` и перетащите **`LiteView.app`** в папку **«Программы» (`Applications`)**.
+2. При первом запуске, если macOS заблокирует неподписанное приложение, выполните в Терминале:
+   ```bash
+   xattr -cr /Applications/LiteView.app
+   ```
+
+### 2. Nintendo Switch — `LiteView-v1.1.0-Switch-SD.zip`
+1. Откройте SD-карту Switch (через картридер или `Hekate → USB Tools → SD Card`).
+2. **Распакуйте содержимое архива в корень SD-карты** с заменой файлов. Внутри уже разложено всё необходимое:
+   - `atmosphere/contents/4200000000004C56/` — основной модуль `liteview-nx` (USB, аудио, ввод)
+   - `atmosphere/contents/4200000000004c57/` — перехватчик `liteview_vi` (H.264 в играх, HOME Menu и Tesla)
+   - `switch/.overlays/LiteView.ovl` — оверлей для Tesla
+3. Перезагрузите Switch в **Atmosphère**, подключите кабель **USB-C ↔ Mac** и откройте **LiteView**.
+
+> ⚠️ Если на Switch установлен **SysDVR**, отключите в нём USB-стриминг (например, через `ovlSysmodules`), чтобы модули не конфликтовали за USB-интерфейс.
 
 ---
 
 ## Возможности
 
-- **Switch → Mac (видео до 1080p60 + звук 48 кГц)**
-  - Аппаратный захват через `VIC` → `NVENC` (H.264 AVCC) без нагрузки на GPU-шейдеры игры.
-  - Передача по USB Bulk (`2.0` / `3.0`) блоками до 256 КиБ, нулевое лишнее копирование в DMA-слотах.
-  - Стереозвук 48 кГц через `audrec` с lock-free SPSC-буфером на Mac (без задержек и мьютексов в аудиопотоке).
-- **Mac-клиент**
-  - Аппаратный декодер **VideoToolbox** + асинхронный конвейер **Metal** (`16-bit`, `MetalFX Spatial`, `SMAA`, `RCAS`, профиль `OLED`).
+- **Switch → Mac (до 1080p60 + стерео 48 кГц)**
+  - Аппаратный захват через `VIC` → `NVENC` (H.264 AVCC) с минимальной нагрузкой на консоль.
+  - Передача игр, **HOME Menu**, системных апплетов и **Tesla-оверлея** в общем потоке H.264.
+  - USB Bulk (`2.0` / `3.0`) блоками до 256 КиБ, звук 48 кГц через `audrec` с lock-free SPSC-буфером на Mac.
+- **Графика и плавность на Mac (Metal)**
+  - Аппаратный декодер **VideoToolbox** + 16-битный конвейер **Metal**: `MetalFX Spatial`, `SMAA`, `RCAS`, профиль `OLED`.
+  - **FrameGen 2×** (шейдерный оптический поток **Veyra Edge-Aegis** с защитой UI и краёв, асинхронно на GPU Apple Silicon).
   - На нативном входе `1920×1080` в режиме **Ultra M4** темпоральный TAA автоматически обходится (`1080p 1:1 + RCAS`) для максимальной чёткости.
-  - Автопереключение с Демо на Switch при подключении USB-кабеля.
+  - Автопереключение с Демо на Switch при подключении кабеля.
 - **Управление с Mac на Switch**
-  - Передача подключённых к Mac геймпадов + эмуляция контроллера клавиатурой и мышью.
-  - Переназначаемое управление: до **3 клавиш / кнопок мыши / прокрутки колеса** на одно действие Switch, пресеты (`ПК и мышь` с `Enter / E → A` и `Классика`), настройка чувствительности и инверсии оси Y мыши, интерактивная схема геймпада.
+  - Поддержка геймпадов (включая **гироскоп/акселерометр** и **вибрацию** через CoreHaptics / контроллер).
+  - Эмуляция геймпада клавиатурой и мышью: до **3 клавиш / кнопок мыши / прокрутки колеса** на одно действие, пресеты (`ПК и мышь`, `Классика`), настройка чувствительности и инверсии оси Y мыши.
 
 ---
 
 ## Требования
 
-### Mac
-- Apple Silicon (`arm64`), **macOS 26.0+** (для сборки из исходников нужен **Xcode Command Line Tools** и **Homebrew**).
-- Пакеты для сборки:
-  ```bash
-  brew install libusb
-  ```
-
-### Nintendo Switch / Switch Lite
-- Прошивка **Atmosphère** (проверено на HOS 20.5).
-- Отключённый **SysDVR** (если установлен — отключите USB-стрим SysDVR, чтобы модули не конфликтовали за USB-интерфейс).
-- Для сборки Switch-части: `devkitPro` (`devkitA64`, `libnx`), а для сборки `liteview_vi` — распакованные исходники **Atmosphère 1.11.2**.
-
----
-
-## Быстрая установка
-
-### 1. Установка на Mac
-
-**Вариант А — готовое приложение (из GitHub Releases):**
-1. Скачайте `LiteView-Mac.zip` из раздела **Releases** репозитория.
-2. Распакуйте и перетащите `LiteView.app` в папку **«Программы» (`/Applications`)**.
-3. Если macOS заблокирует неподписанное приложение из интернета, снимите карантин в Терминале:
-   ```bash
-   xattr -cr /Applications/LiteView.app
-   ```
-
-**Вариант Б — сборка из исходников:**
-```bash
-git clone https://github.com/Ynwateam/LiteView.git
-cd LiteView
-brew install libusb
-./build.sh
-rm -rf /Applications/LiteView.app
-ditto build/LiteView.app /Applications/LiteView.app
-```
-
----
-
-### 2. Установка на Nintendo Switch (SD-карта)
-
-На Switch работают два системных модуля и (опционально) Tesla-оверлей:
-- **`4200000000004C56` (`liteview-nx`)** — основной USB-стример, аудио и приём управления.
-- **`4200000000004c57` (`liteview_vi`)** — перехватчик `vi:u` / `nvdrv` для плавного захвата игр в **H.264 до 60 к/с** (без него игры будут захватываться медленнее через JPEG-скриншоты меню).
-- **`LiteView.ovl`** — оверлей для меню Tesla (переключение разрешения/битрейта стрима).
-
-#### Шаги на SD-карте Switch (через Hekate → USB Tools → SD Card или картридер):
-1. Скопируйте модуль `liteview-nx` на SD-карту:
-   - В папку `/atmosphere/contents/4200000000004C56/exefs.nsp` (из `switch/liteview-nx.nsp` или `dist/LiteView-Switch-SD.zip`).
-   - Убедитесь, что внутри лежит пустой файл автозапуска `/atmosphere/contents/4200000000004C56/flags/boot2.flag` и `toolbox.json`.
-2. Установите модуль `liteview_vi` в `/atmosphere/contents/4200000000004c57/` (`exefs.nsp`, `toolbox.json`, `flags/boot2.flag`).
-   > ⚠️ **Важно:** если на карте не установлен `4200000000004c57`, в играх вместо H.264 будет работать резервный JPEG-захват (~14 к/с).
-3. Скопируйте Tesla-оверлей [LiteView.ovl](overlay/LiteView.ovl) в `/switch/.overlays/LiteView.ovl` (по желанию).
-4. При использовании записи на старых режимах можно добавить параметры `[am.debug]` из `dist/switch-sd/system_settings_liteview.ini` в `/atmosphere/config/system_settings.ini`.
-5. Перезагрузите Switch в Atmosphère, подключите кабель **USB-C ↔ Mac** и запустите игру.
-
----
-
-## Сборка Switch-компонентов из исходников
-
-```bash
-export DEVKITPRO=/opt/devkitpro
-
-# Основной модуль (4200000000004C56) -> switch/liteview-nx.nsp
-make -C switch
-
-# Tesla-оверлей -> overlay/LiteView.ovl
-make -C overlay
-```
-
-Сборка `liteview_vi` (`4200000000004c57`) требует распакованного дерева Atmosphère `1.11.2` (см. [vi/README.txt](vi/README.txt)):
-```bash
-python3 vi/prepare_atmosphere.py /path/to/Atmosphere-1.11.2
-DEVKITPRO=/opt/devkitpro make -C /path/to/Atmosphere-1.11.2/stratosphere/liteview-vi nx_release
-```
+- **Mac:** Apple Silicon (`arm64`), **macOS 26.0+**.
+- **Switch / Switch Lite:** прошивка **Atmosphère** (проверено на HOS 20.5).
 
 ---
 
@@ -116,14 +68,59 @@ DEVKITPRO=/opt/devkitpro make -C /path/to/Atmosphere-1.11.2/stratosphere/litevie
 
 ---
 
-## Проверка и диагностика
+## Решение проблем (FAQ)
 
-- Проверка локального декодирования демо-потока на Mac:
-  ```bash
-  /Applications/LiteView.app/Contents/MacOS/LiteView --check resources/demo.lv
-  ```
-- Бенчмарк Metal-рендера на Mac:
-  ```bash
-  /Applications/LiteView.app/Contents/MacOS/LiteView --autotest /tmp/autotest.json
-  ```
-- Логи модулей на SD-карте Switch пишутся в `/config/liteview/diag.log` и `/config/liteview/vi.log`.
+- **macOS пишет, что приложение повреждено / не проверено:** выполните `xattr -cr /Applications/LiteView.app`.
+- **Switch не подключается или не даёт картинку:** убедитесь, что **SysDVR** (режим USB) выключен, а в `atmosphere/contents/` присутствуют обе папки (`4200000000004C56` и `4200000000004c57`) с файлами `flags/boot2.flag`.
+- **Низкий FPS / JPEG вместо H.264 в играх:** проверьте, что установлен модуль `4200000000004c57` (`liteview_vi`) и консоль была перезагружена после копирования файлов.
+- **Логи диагностики на SD-карте Switch:** `/config/liteview/diag.log` и `/config/liteview/vi.log`.
+
+---
+
+<details>
+<summary><b>Сборка из исходников и упаковка релиза (для разработчиков)</b></summary>
+
+### Зависимости на Mac
+```bash
+brew install libusb ffmpeg
+```
+
+### Сборка и запуск Mac-приложения
+```bash
+git clone https://github.com/Ynwateam/LiteView.git
+cd LiteView
+./build.sh
+rm -rf /Applications/LiteView.app
+ditto build/LiteView.app /Applications/LiteView.app
+```
+
+### Сборка Switch-компонентов
+Требуется `devkitPro` (`devkitA64`, `libnx`), а для `liteview_vi` — распакованные исходники **Atmosphère 1.11.2** (см. [vi/README.txt](vi/README.txt)):
+```bash
+export DEVKITPRO=/opt/devkitpro
+
+# Основной модуль (4200000000004C56) -> switch/liteview-nx.nsp
+make -C switch
+
+# Tesla-оверлей -> overlay/LiteView.ovl
+make -C overlay
+
+# Модуль liteview_vi (4200000000004c57)
+python3 vi/prepare_atmosphere.py /path/to/Atmosphere-1.11.2
+DEVKITPRO=/opt/devkitpro make -C /path/to/Atmosphere-1.11.2/stratosphere/liteview-vi nx_release
+```
+
+### Сборка релизного `.dmg` и `Switch-SD.zip`
+```bash
+chmod +x tools/package_release.sh
+./tools/package_release.sh v1.1.0
+```
+Готовые артефакты (`LiteView-v1.1.0-macOS-arm64.dmg`, `LiteView-v1.1.0-Switch-SD.zip`, `SHA256SUMS.txt`) появятся в папке `dist/`.
+
+### Локальные тесты на Mac
+```bash
+/Applications/LiteView.app/Contents/MacOS/LiteView --check resources/demo.lv
+/Applications/LiteView.app/Contents/MacOS/LiteView --autotest /tmp/autotest.json
+```
+
+</details>
