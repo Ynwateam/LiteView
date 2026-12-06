@@ -198,7 +198,7 @@ static void lvReleaseNSDataBlock(void *refCon, void *doomedMemoryBlock, size_t s
 @end
 
 // Match only the project's interface signature AND interface string. Never detach drivers.
-static libusb_device_handle *openInterface(libusb_context *ctx,int *number,uint8_t *epIn,uint8_t *epOut,BOOL *home) {
+static libusb_device_handle *openInterface(libusb_context *ctx,int *number,uint8_t *epIn,uint8_t *epOut,BOOL *home,BOOL *motion) {
     libusb_device **list=NULL;
     ssize_t count=libusb_get_device_list(ctx,&list);
     libusb_device_handle *found=NULL;
@@ -234,6 +234,7 @@ static libusb_device_handle *openInterface(libusb_context *ctx,int *number,uint8
                 if (matched && !libusb_claim_interface(h,d->bInterfaceNumber)) {
                     found=h; *number=d->bInterfaceNumber; *epIn=endpoint; *epOut=inputEndpoint;
                     *home = inputEndpoint && devDesc.bcdDevice >= LVInputHomeRevision;
+                    *motion = inputEndpoint && devDesc.bcdDevice >= LVInputMotionRevision;
                 } else libusb_close(h);
             }
         }
@@ -287,9 +288,11 @@ BOOL LVUSBHasDevice(void) {
 }
 
 static void sendInput(libusb_device_handle *handle, uint8_t endpoint, atomic_bool *stop,
-                      dispatch_semaphore_t wake, BOOL home, LVInputReport (^input)(void)) {
+                      dispatch_semaphore_t wake, BOOL home, LVInputReport (^input)(void),
+                      LVInputMotion (^motion)(void)) {
     LVInputReport lastSent = lvInputNeutral();
-    CFTimeInterval nextHeartbeat = 0;
+    LVInputMotion lastMotion = lvInputMotionNeutral();
+    CFTimeInterval nextHeartbeat = 0, motionHeartbeat = 0;
     do { @autoreleasepool {
         if (atomic_load(stop)) break;
         LVInputReport report = input();
@@ -305,6 +308,19 @@ static void sendInput(libusb_device_handle *handle, uint8_t endpoint, atomic_boo
             if (!rc && sent == sizeof(report)) {
                 lastSent = report;
                 nextHeartbeat = now + 0.25;
+            }
+        }
+        if (motion) {
+            LVInputMotion state = motion();
+            const BOOL enabled = state.motion_mask || state.rumble_mask;
+            if (memcmp(&lastMotion, &state, sizeof(state)) || (enabled && now >= motionHeartbeat)) {
+                int sent = 0;
+                int rc = libusb_bulk_transfer(handle, endpoint, (unsigned char *)&state, sizeof(state), &sent, 25);
+                if (rc == LIBUSB_ERROR_NO_DEVICE) return;
+                if (!rc && sent == sizeof(state)) {
+                    lastMotion = state;
+                    motionHeartbeat = now + 0.25;
+                }
             }
         }
     }} while (!atomic_load(stop) &&
@@ -367,14 +383,14 @@ static void LIBUSB_CALL onUSBRxTransfer(struct libusb_transfer *t) {
     }
 }
 
-NSString *LVReadUSB(LVActive active,LVPacket receive,void (^status)(NSString *, BOOL, BOOL),
-                    LVInputReport (^input)(void)) {
+NSString *LVReadUSB(LVActive active,LVPacket receive,void (^status)(NSString *, BOOL, BOOL, BOOL),
+                    LVInputReport (^input)(void), LVInputMotion (^motion)(void)) {
     libusb_context *ctx=NULL; int rc=libusb_init(&ctx);
     if (rc) return [NSString stringWithUTF8String:libusb_error_name(rc)];
     int number=0; uint8_t ep=0, epOut=0;
-    BOOL home=NO;
+    BOOL home=NO, advanced=NO;
     libusb_device_handle *h=NULL;
-    while (active() && !(h=openInterface(ctx,&number,&ep,&epOut,&home))) [NSThread sleepForTimeInterval:0.35];
+    while (active() && !(h=openInterface(ctx,&number,&ep,&epOut,&home,&advanced))) [NSThread sleepForTimeInterval:0.35];
     NSString *failure=nil;
     if (h) {
         int spd = libusb_get_device_speed(libusb_get_device(h));
@@ -383,7 +399,7 @@ NSString *LVReadUSB(LVActive active,LVPacket receive,void (^status)(NSString *, 
         NSString *msg = epOut
             ? [NSString stringWithFormat:@"%s подключён · видео и управление", spdName]
             : [NSString stringWithFormat:@"%s подключён · ожидание кадров", spdName];
-        status(msg, epOut != 0, home);
+        status(msg, epOut != 0, home, advanced);
         dispatch_group_t inputGroup = nil;
         dispatch_semaphore_t inputWake = nil;
         __block atomic_bool inputStop = false;
@@ -394,7 +410,7 @@ NSString *LVReadUSB(LVActive active,LVPacket receive,void (^status)(NSString *, 
             g_inputWake = inputWake;
             os_unfair_lock_unlock(&g_inputWakeLock);
             dispatch_group_async(inputGroup, dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
-                sendInput(h, epOut, &inputStop, inputWake, home, input);
+                sendInput(h, epOut, &inputStop, inputWake, home, input, advanced ? motion : nil);
             });
         }
 

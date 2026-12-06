@@ -595,6 +595,20 @@ enum {
     _gamepadsItem.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
     _gamepadsItem.target = self;
     _gamepadsItem.state = NSControlStateValueOn;
+    NSUserDefaults *inputPrefs = NSUserDefaults.standardUserDefaults;
+    [inputPrefs registerDefaults:@{@"ControllerMotion": @YES, @"ControllerRumble": @YES}];
+    _input.motionEnabled = [inputPrefs boolForKey:@"ControllerMotion"];
+    _input.rumbleEnabled = [inputPrefs boolForKey:@"ControllerRumble"];
+    NSMenuItem *motion = [inputMenu addItemWithTitle:@"Гироскоп геймпада"
+        action:@selector(toggleGamepadFeature:) keyEquivalent:@""];
+    motion.target = self;
+    motion.tag = 1;
+    motion.state = _input.motionEnabled ? NSControlStateValueOn : NSControlStateValueOff;
+    NSMenuItem *rumble = [inputMenu addItemWithTitle:@"Вибрация геймпада"
+        action:@selector(toggleGamepadFeature:) keyEquivalent:@""];
+    rumble.target = self;
+    rumble.tag = 2;
+    rumble.state = _input.rumbleEnabled ? NSControlStateValueOn : NSControlStateValueOff;
     NSMenuItem *releaseInputItem = [inputMenu addItemWithTitle:@"Вернуть управление Switch"
                                                       action:@selector(returnSwitchControls:) keyEquivalent:@"u"];
     releaseInputItem.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
@@ -1013,6 +1027,19 @@ enum {
     if (item.action == @selector(returnSwitchControls:)) return _input.isGamepadForwarding || _input.isMouseCaptured;
     if (item == _keyboardMouseItem || item == _gamepadsItem) return self.usbInputAvailable && !_bindingEditor;
     return YES;
+}
+
+- (void)toggleGamepadFeature:(NSMenuItem *)item {
+    const BOOL enable = item.state != NSControlStateValueOn;
+    if (item.tag == 1) {
+        _input.motionEnabled = enable;
+        [NSUserDefaults.standardUserDefaults setBool:enable forKey:@"ControllerMotion"];
+    } else {
+        _input.rumbleEnabled = enable;
+        [NSUserDefaults.standardUserDefaults setBool:enable forKey:@"ControllerRumble"];
+    }
+    item.state = enable ? NSControlStateValueOn : NSControlStateValueOff;
+    [_input sampleForeground:self.usbInputAvailable && [self inputForeground]];
 }
 
 - (void)toggleGamepadForwarding:(id)sender {
@@ -1476,6 +1503,19 @@ static void appendVideoPacket(NSMutableData *target, uint8_t kind, uint64_t pts,
                 }});
             }
             if (kind == 4) {
+                LVInputRumble rumble;
+                if (usb && bytes.length == sizeof(rumble)) {
+                    [bytes getBytes:&rumble length:sizeof(rumble)];
+                    if (lvInputRumbleValid(&rumble)) {
+                        dispatch_async(dispatch_get_main_queue(), ^{
+                            if (active() && self.usbInputAvailable && [self inputForeground] &&
+                                CACurrentMediaTime() - arrival < 0.14) {
+                                [self->_input playRumble:rumble];
+                            }
+                        });
+                        return;
+                    }
+                }
                 NSString *msg = [[NSString alloc] initWithData:bytes encoding:NSUTF8StringEncoding];
                 if (msg.length && active()) {
                     if (metrics) {
@@ -1489,23 +1529,26 @@ static void appendVideoPacket(NSMutableData *target, uint8_t kind, uint64_t pts,
         }};
         if (usb) {
             while (active() && !atomic_load(&failed)) {
-                NSString *err = LVReadUSB(^BOOL { return active() && !atomic_load(&failed); }, receive, ^(NSString *s, BOOL inputAvailable, BOOL homeAvailable) {
+                NSString *err = LVReadUSB(^BOOL { return active() && !atomic_load(&failed); }, receive, ^(NSString *s, BOOL inputAvailable, BOOL homeAvailable, BOOL advancedInput) {
                     if (metrics) fprintf(metrics, "connected\t%lu\t%.6f\n", (unsigned long)gen, CACurrentMediaTime());
                     if (active()) self.state = s;
                     dispatch_async(dispatch_get_main_queue(), ^{
                         if (!active()) return;
                         self.usbInputAvailable = inputAvailable;
                         self.usbHomeAvailable = homeAvailable;
+                        self->_input.advancedInput = advancedInput;
                         [self updateInputButtonsUI];
                         if (inputAvailable && self->_input.isGamepadForwarding) {
                             [self->_input sampleForeground:[self inputForeground]];
                         }
                     });
-                }, ^LVInputReport { return [self->_input report]; });
+                }, ^LVInputReport { return [self->_input report]; },
+                   ^LVInputMotion { return [self->_input motionReport]; });
                 dispatch_async(dispatch_get_main_queue(), ^{
                     if (!active()) return;
                     self.usbInputAvailable = NO;
                     self.usbHomeAvailable = NO;
+                    self->_input.advancedInput = NO;
                     [self pauseInput];
                     [self updateInputButtonsUI];
                 });

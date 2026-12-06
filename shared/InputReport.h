@@ -54,4 +54,57 @@ static inline bool lvInputValid(const LVInputReport *report) {
     return true;
 }
 
+
+enum {
+    LVInputMotionRevision = 0x0102,
+    LVInputSlotMask = (1u << LVInputSlots) - 1u,
+    LVMotionAccelerationScale = 8192,  // counts per g, ±4 g
+    LVMotionAngleScale = 65534,        // counts per turn, ±0.5 turns
+};
+
+typedef struct {
+    int16_t acceleration[3];
+    int16_t angle[3];
+} LVPadMotion;
+
+typedef struct {
+    char magic[4];
+    uint8_t motion_mask;
+    uint8_t rumble_mask;
+    uint16_t reserved;
+    LVPadMotion pads[LVInputSlots];
+} LVInputMotion;
+
+_Static_assert(sizeof(LVInputMotion) == sizeof(LVInputReport), "LVM1 USB report length");
+
+static inline LVInputMotion lvInputMotionNeutral(void) {
+    return (LVInputMotion){.magic = {'L', 'V', 'M', '1'}};
+}
+
+static inline bool lvInputMotionValid(const LVInputMotion *report) {
+    return !memcmp(report->magic, "LVM1", 4) && !report->reserved &&
+           !((report->motion_mask | report->rumble_mask) & ~LVInputSlotMask);
+}
+
+typedef struct {
+    uint8_t low, high;
+} LVPadRumble;
+
+// An LV01 diagnostic payload. The non-UTF-8 prefix makes older viewers ignore it.
+typedef struct {
+    uint8_t magic[4];
+    LVPadRumble pads[LVInputSlots];
+} LVInputRumble;
+
+_Static_assert(sizeof(LVInputRumble) == 12, "Rumble packet length");
+
+static inline LVInputRumble lvInputRumbleNeutral(void) {
+    return (LVInputRumble){.magic = {0xFF, 'R', 'M', '1'}};
+}
+
+static inline bool lvInputRumbleValid(const LVInputRumble *report) {
+    const LVInputRumble blank = lvInputRumbleNeutral();
+    return !memcmp(report->magic, blank.magic, sizeof(blank.magic));
+}
+
 #endif

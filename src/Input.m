@@ -1,6 +1,7 @@
 #import "Input.h"
 #import <Carbon/Carbon.h>
 #import <GameController/GameController.h>
+#import <CoreHaptics/CoreHaptics.h>
 #import <QuartzCore/QuartzCore.h>
 #import <os/lock.h>
 #include <math.h>
@@ -82,8 +83,111 @@ static LVPadState readGamepad(GCExtendedGamepad *pad, LVBindings *bindings) {
     return state;
 }
 
+static int16_t motionAxis(double value, double scale) {
+    if (!isfinite(value)) return 0;
+    return (int16_t)lrint(fmin(32767.0, fmax(-32767.0, value * scale)));
+}
+
+typedef struct {
+    double turns[3];
+    double time;
+} LVRotationState;
+
+static BOOL controllerMotion(GCController *pad, BOOL enabled, LVRotationState *state, LVPadMotion *out) {
+    GCMotion *motion = pad.motion;
+    const BOOL active = enabled && motion && (motion.hasAttitude || motion.hasRotationRate);
+    if (motion.sensorsRequireManualActivation && motion.sensorsActive != active) {
+        motion.sensorsActive = active;
+    }
+    if (!active) {
+        *state = (LVRotationState){0};
+        return NO;
+    }
+
+    if (motion.hasAttitude) {
+        GCQuaternion q = motion.attitude;
+        const double length = sqrt(q.x*q.x + q.y*q.y + q.z*q.z + q.w*q.w);
+        if (!isfinite(length) || length < 0.01) return NO;
+        q.x /= length; q.y /= length; q.z /= length; q.w /= length;
+        state->turns[0] = atan2(2.0 * (q.w*q.x + q.y*q.z), 1.0 - 2.0 * (q.x*q.x + q.y*q.y)) / (2.0 * M_PI);
+        state->turns[1] = asin(fmin(1.0, fmax(-1.0, 2.0 * (q.w*q.y - q.z*q.x)))) / (2.0 * M_PI);
+        state->turns[2] = atan2(2.0 * (q.w*q.z + q.x*q.y), 1.0 - 2.0 * (q.y*q.y + q.z*q.z)) / (2.0 * M_PI);
+    } else {
+        const double now = CACurrentMediaTime();
+        const double elapsed = now - state->time;
+        state->time = now;
+        const GCRotationRate rate = motion.rotationRate;
+        const double radiansPerSecond[] = {rate.x, rate.y, rate.z};
+        if (elapsed > 0.0 && elapsed < 0.05) {
+            for (unsigned i = 0; i < 3; ++i) {
+                if (isfinite(radiansPerSecond[i])) {
+                    state->turns[i] = remainder(state->turns[i] + radiansPerSecond[i] * elapsed / (2.0 * M_PI), 1.0);
+                }
+            }
+        }
+    }
+    const GCAcceleration a = motion.acceleration;
+    const double acceleration[] = {a.x, a.y, a.z};
+    for (unsigned i = 0; i < 3; ++i) {
+        out->angle[i] = motionAxis(state->turns[i], LVMotionAngleScale);
+        out->acceleration[i] = motionAxis(acceleration[i], LVMotionAccelerationScale);
+    }
+    return YES;
+}
+
+@interface LVPadHaptics : NSObject
+- (void)play:(LVPadRumble)rumble onController:(GCController *)controller;
+- (void)stop;
+@end
+
+@implementation LVPadHaptics {
+    __weak GCController *_controller;
+    CHHapticEngine *_engine;
+    id<CHHapticPatternPlayer> _player;
+}
+
+- (void)stop {
+    [_player stopAtTime:CHHapticTimeImmediate error:nil];
+    _player = nil;
+}
+
+- (void)play:(LVPadRumble)rumble onController:(GCController *)controller {
+    const float low = (float)rumble.low / 255.0f;
+    const float high = (float)rumble.high / 255.0f;
+    [self stop];
+    if (_controller != controller) {
+        [_engine stopWithCompletionHandler:nil];
+        _controller = controller;
+        _engine = nil;
+    }
+    if (!controller.haptics || low + high == 0.0f) return;
+    if (!_engine) {
+        _engine = [controller.haptics createEngineWithLocality:GCHapticsLocalityDefault];
+        _engine.autoShutdownEnabled = YES;
+    }
+    if (![_engine startAndReturnError:nil]) {
+        _engine = nil;
+        return;
+    }
+    CHHapticEventParameter *intensity = [[CHHapticEventParameter alloc]
+        initWithParameterID:CHHapticEventParameterIDHapticIntensity value:fmaxf(low, high)];
+    CHHapticEventParameter *sharpness = [[CHHapticEventParameter alloc]
+        initWithParameterID:CHHapticEventParameterIDHapticSharpness value:high / (low + high)];
+    CHHapticEvent *event = [[CHHapticEvent alloc] initWithEventType:CHHapticEventTypeHapticContinuous
+        parameters:@[intensity, sharpness] relativeTime:0 duration:0.14];
+    CHHapticPattern *pattern = [[CHHapticPattern alloc] initWithEvents:@[event] parameters:@[] error:nil];
+    if (pattern) _player = [_engine createPlayerWithPattern:pattern error:nil];
+    [_player startAtTime:CHHapticTimeImmediate error:nil];
+}
+@end
+
 @implementation LVInput {
     GCController *_pads[LVInputSlots];
+    LVPadHaptics *_haptics[LVInputSlots];
+    BOOL _rumbling[LVInputSlots];
+    dispatch_queue_t _hapticQueue;
+    LVInputMotion _motionReport;
+    LVRotationState _rotation[LVInputSlots];
     LVBindings *_bindings;
     BOOL _held[LVInputCodeCount];
     BOOL _mouseCaptured;
@@ -101,6 +205,10 @@ static LVPadState readGamepad(GCExtendedGamepad *pad, LVBindings *bindings) {
     if ((self = [super init])) {
         _lock = OS_UNFAIR_LOCK_INIT;
         _report = lvInputNeutral();
+        _motionReport = lvInputMotionNeutral();
+        _motionEnabled = YES;
+        _rumbleEnabled = YES;
+        _hapticQueue = dispatch_queue_create("LiteView.Haptics", DISPATCH_QUEUE_SERIAL);
         _mouseSensitivity = 1.0;
         _invertMouseY = NO;
         _bindings = [LVBindings new];
@@ -127,6 +235,39 @@ static LVPadState readGamepad(GCExtendedGamepad *pad, LVBindings *bindings) {
     }
     os_unfair_lock_unlock(&_lock);
     return report;
+}
+
+- (LVInputMotion)motionReport {
+    os_unfair_lock_lock(&_lock);
+    const LVInputMotion current = _motionReport;
+    os_unfair_lock_unlock(&_lock);
+    return current;
+}
+
+- (void)stopRumbleAtSlot:(unsigned)slot {
+    if (!_rumbling[slot]) return;
+    _rumbling[slot] = NO;
+    LVPadHaptics *haptics = _haptics[slot];
+    dispatch_async(_hapticQueue, ^{ [haptics stop]; });
+}
+
+- (void)playRumble:(LVInputRumble)report {
+    if (!self.rumbleEnabled || !self.isGamepadForwarding || !self.advancedInput) return;
+    for (unsigned i = 0; i < LVInputSlots; ++i) {
+        const LVPadRumble rumble = report.pads[i];
+        GCController *controller = _pads[i];
+        if (!controller.haptics || (!rumble.low && !rumble.high)) {
+            [self stopRumbleAtSlot:i];
+            continue;
+        }
+        if (!_haptics[i]) _haptics[i] = [LVPadHaptics new];
+        _rumbling[i] = YES;
+        LVPadHaptics *haptics = _haptics[i];
+        const double received = CACurrentMediaTime();
+        dispatch_async(_hapticQueue, ^{
+            if (CACurrentMediaTime() - received < 0.1) [haptics play:rumble onController:controller];
+        });
+    }
 }
 
 - (void)setBindings:(LVBindings *)bindings {
@@ -159,10 +300,16 @@ static LVPadState readGamepad(GCExtendedGamepad *pad, LVBindings *bindings) {
 
 - (void)sampleForeground:(BOOL)foreground {
     LVInputReport report = lvInputNeutral();
+    LVInputMotion motion = lvInputMotionNeutral();
     if (self.isGamepadForwarding) {
         NSArray<GCController *> *connected = GCController.controllers;
         for (unsigned i = 0; i < LVInputSlots; ++i)
-            if (_pads[i] && ![connected containsObject:_pads[i]]) _pads[i] = nil;
+            if (_pads[i] && ![connected containsObject:_pads[i]]) {
+                [self stopRumbleAtSlot:i];
+                _haptics[i] = nil;
+                _rotation[i] = (LVRotationState){0};
+                _pads[i] = nil;
+            }
         for (GCController *pad in connected) {
             if (!pad.extendedGamepad) continue;
             unsigned slot = LVInputSlots;
@@ -174,10 +321,23 @@ static LVPadState readGamepad(GCExtendedGamepad *pad, LVBindings *bindings) {
         for (unsigned i = 0; i < LVInputSlots; ++i) {
             if (!_pads[i]) continue;
             report.active |= 1u << i;
-            if (foreground) report.pads[i] = readGamepad(_pads[i].extendedGamepad, _bindings);
+            if (foreground) {
+                report.pads[i] = readGamepad(_pads[i].extendedGamepad, _bindings);
+                if (self.advancedInput && self.rumbleEnabled && _pads[i].haptics) motion.rumble_mask |= 1u << i;
+            }
+            if (controllerMotion(_pads[i], foreground && self.advancedInput && self.motionEnabled,
+                                 &_rotation[i], &motion.pads[i])) {
+                motion.motion_mask |= 1u << i;
+            }
+            if (!foreground || !self.advancedInput || !self.rumbleEnabled) [self stopRumbleAtSlot:i];
         }
     } else {
-        for (unsigned i = 0; i < LVInputSlots; ++i) _pads[i] = nil;
+        for (unsigned i = 0; i < LVInputSlots; ++i) {
+            controllerMotion(_pads[i], NO, &_rotation[i], &motion.pads[i]);
+            [self stopRumbleAtSlot:i];
+            _haptics[i] = nil;
+            _pads[i] = nil;
+        }
     }
     if (foreground && _mouseCaptured) {
         report.active |= 1;
@@ -192,6 +352,8 @@ static LVPadState readGamepad(GCExtendedGamepad *pad, LVBindings *bindings) {
     os_unfair_lock_lock(&_lock);
     BOOL changed = memcmp(&_report, &report, sizeof(report)) != 0 ||
                    _includeMouse != (foreground && _mouseCaptured);
+    changed |= memcmp(&_motionReport, &motion, sizeof(motion)) != 0;
+    _motionReport = motion;
     _report = report;
     _includeMouse = foreground && _mouseCaptured;
     if (!_includeMouse) _mouseMotion = (MouseMotion){0};

@@ -9,6 +9,7 @@ typedef struct {
     UsbDsEndpoint *endpoint;
     const atomic_bool *running;
     void (*log)(const char *stage, Result rc);
+    void (*rumble)(const LVInputRumble *report);
 } LVInputReceiver;
 
 void lvInputReceive(void *context);

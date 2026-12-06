@@ -67,6 +67,8 @@ static volatile bool g_need_headers = true;
 static atomic_bool g_running = true;
 static volatile bool g_probe_pending = false;
 static char g_probe_msg[512] = {0};
+static LVInputRumble g_rumble_report;
+static bool g_rumble_pending;
 
 alignas(0x1000) static u8 g_dma_buf[LV_USB_CHUNK];
 alignas(0x1000) static u8 g_nvenc_workspace[LV_NVENC_WORKSPACE_BYTES];
@@ -119,7 +121,9 @@ static Mutex g_vi_lock;
 static Mutex g_ovl_lock;
 static CondVar g_vi_wake;
 static u64 g_shared_ui_pid;
-static u64 g_shared_ui_seq[LV_UI_SLOT_COUNT];
+static u64 g_shared_ui_address;
+static u32 g_shared_ui_generation;
+static u64 g_shared_ui_seq[LV_UI_MAX_SLOTS];
 static struct {
     LvViFrame latest;
     u64 tick;
@@ -246,6 +250,15 @@ static bool ring_write_video_slot(u32 idx, u8 kind, u64 pts, const u8 *src, u32 
     return true;
 }
 
+static void enqueue_rumble(const LVInputRumble *report) {
+    mutexLock(&g_tx_lock);
+    g_rumble_report = *report;
+    g_rumble_pending = true;
+    g_tx_signal = true;
+    condvarWakeOne(&g_ring_cv);
+    mutexUnlock(&g_tx_lock);
+}
+
 static bool ring_push(u8 kind, u64 pts, const u8 *src, u32 len) {
     if (!src || !len) return false;
     if (kind == 3) {
@@ -291,6 +304,7 @@ static void ring_clear_locked_reset(void) {
 
     mutexLock(&g_tx_lock);
     g_need_headers = true;
+    g_rumble_pending = false;
     if (g_probe_msg[0]) {
         g_probe_pending = true;
         g_tx_signal = true;
@@ -322,7 +336,7 @@ static Result init_usb_liteview(bool with_input) {
             .bMaxPacketSize0 = 0x40,
             .idVendor = LV_VID,
             .idProduct = LV_PID,
-            .bcdDevice = with_input ? LVInputHomeRevision : 0x0100,
+            .bcdDevice = with_input ? LVInputMotionRevision : 0x0100,
             .iManufacturer = iManuf,
             .iProduct = iProd,
             .iSerialNumber = iSerial,
@@ -542,6 +556,12 @@ static void usb_sender_thread_fn(void *arg) {
             if (len > sizeof(tx_buf)) len = sizeof(tx_buf);
             memcpy(tx_buf, g_probe_msg, len);
             g_probe_pending = false;
+            have = true;
+        } else if (g_rumble_pending) {
+            kind = 4;
+            len = sizeof(g_rumble_report);
+            memcpy(tx_buf, &g_rumble_report, len);
+            g_rumble_pending = false;
             have = true;
         }
         mutexUnlock(&g_tx_lock);
@@ -1181,10 +1201,25 @@ static Result vi_frame_offer(const LvViFrame *frame) {
     mutexLock(&g_vi_lock);
     u64 now = armGetSystemTick();
     const u64 flags = frame->frame.reserved;
+    if (flags & LV_FRAME_FLAG_UI_RESET) {
+        if (g_shared_ui_pid == frame->process_id && g_shared_ui_address == frame->allocation_address &&
+            g_shared_ui_generation == frame->frame.syncpt_id) {
+            memset(g_shared_ui_seq, 0, sizeof(g_shared_ui_seq));
+            if ((g_vi.latest.frame.reserved & LV_FRAME_FLAG_SHARED_UI) &&
+                g_vi.latest.process_id == g_shared_ui_pid &&
+                g_vi.latest.allocation_address == g_shared_ui_address &&
+                g_vi.latest.frame.syncpt_id == g_shared_ui_generation) g_vi.has_new = false;
+        }
+        mutexUnlock(&g_vi_lock);
+        return 0;
+    }
     if (flags & LV_FRAME_FLAG_SHARED_UI) {
-        const u32 slot = frame->frame.offset / LV_UI_SLOT_BYTES;
-        if (g_shared_ui_pid != frame->process_id) {
+        const u32 slot = frame->frame.nvmap_id - 1u;
+        if (g_shared_ui_pid != frame->process_id || g_shared_ui_address != frame->allocation_address ||
+            g_shared_ui_generation != frame->frame.syncpt_id) {
+            g_shared_ui_generation = frame->frame.syncpt_id;
             g_shared_ui_pid = frame->process_id;
+            g_shared_ui_address = frame->allocation_address;
             memset(g_shared_ui_seq, 0, sizeof(g_shared_ui_seq));
         }
         if (flags & LV_FRAME_FLAG_UI_ACQUIRE) {
@@ -1244,16 +1279,23 @@ static bool vi_frame_valid(const LvViFrame *request) {
         request->fence_count > LV_VI_MAX_FENCES) {
         return false;
     }
+    if (f->reserved & LV_FRAME_FLAG_UI_RESET) {
+        const u64 reset_flags = LV_FRAME_FLAG_SHARED_UI | LV_FRAME_FLAG_APPLET | LV_FRAME_FLAG_UI_RESET;
+        return f->reserved == reset_flags && request->program_id == LV_SYSTEM_VI_PROGRAM_ID &&
+               request->process_id && request->allocation_address && request->fence_count == 0;
+    }
     if (f->reserved & LV_FRAME_FLAG_SHARED_UI) {
         const u64 flags = f->reserved;
         const u64 allowed = LV_FRAME_FLAG_SHARED_UI | LV_FRAME_FLAG_UI_ACQUIRE | LV_FRAME_FLAG_APPLET;
         return !(flags & ~allowed) && (flags & LV_FRAME_FLAG_APPLET) &&
                request->program_id == LV_SYSTEM_VI_PROGRAM_ID &&
                request->process_id && request->allocation_address && !(request->allocation_address & 0xFFFu) &&
-               request->allocation_size == LV_UI_POOL_BYTES &&
+               request->allocation_size >= LV_UI_SLOT_BYTES &&
+               request->allocation_size <= LV_UI_MAX_POOL_BYTES && !(request->allocation_size & 0xFFFu) &&
+               f->nvmap_id <= LV_UI_MAX_SLOTS &&
                f->width == LV_UI_WIDTH && f->height == LV_UI_HEIGHT && f->pitch == LV_UI_PITCH &&
                f->block_height_log2 == LV_UI_BLOCK_HEIGHT_LOG2 && f->pixel_format == PIXEL_FORMAT_RGBA_8888 &&
-               f->offset < LV_UI_POOL_BYTES && f->offset % LV_UI_SLOT_BYTES == 0 &&
+               f->offset <= request->allocation_size - LV_UI_SLOT_BYTES && !(f->offset & 0xFFFu) &&
                (flags & LV_FRAME_FLAG_UI_ACQUIRE ? request->fence_count == 0 : request->fence_count > 0);
     }
     if (f->reserved & LV_FRAME_FLAG_UI_ACQUIRE) return false;
@@ -1335,9 +1377,11 @@ static Result vi_read_dmnt(LvGamePipe *pipe, const LvViFrame *request, u64 addre
 }
 
 static bool vi_shared_slot_current(const LvViFrame *request) {
-    const u32 slot = request->frame.offset / LV_UI_SLOT_BYTES;
+    const u32 slot = request->frame.nvmap_id - 1u;
     mutexLock(&g_vi_lock);
     const bool current = g_shared_ui_pid == request->process_id &&
+                         g_shared_ui_address == request->allocation_address &&
+                         g_shared_ui_generation == request->frame.syncpt_id &&
                          g_shared_ui_seq[slot] == request->frame.frame_seq;
     mutexUnlock(&g_vi_lock);
     return current;
@@ -2466,9 +2510,15 @@ static bool audio_menu_active(void) {
 static Result audio_home_aruid(u64 *aruid) {
     const u64 qlaunch_id = 0x0100000000001000ULL;
     Result rc = pmdmntInitialize();
+    if (R_SUCCEEDED(rc)) {
+        rc = pmdmntGetProcessId(aruid, qlaunch_id);
+        pmdmntExit();
+        if (R_SUCCEEDED(rc) && *aruid) return 0;
+    }
+    rc = pmshellInitialize();
     if (R_FAILED(rc)) return rc;
-    rc = pmdmntGetProcessId(aruid, qlaunch_id);
-    pmdmntExit();
+    rc = pmshellGetProcessId(aruid, qlaunch_id);
+    pmshellExit();
     if (R_SUCCEEDED(rc) && !*aruid) return MAKERESULT(Module_Libnx, LibnxError_NotFound);
     return rc;
 }
@@ -2979,7 +3029,7 @@ int main(int argc, char *argv[]) {
 
     Thread input_thread = {0};
     bool input_started = false;
-    LVInputReceiver input_rx = {.endpoint = g_ep_out, .running = &g_running, .log = ipc_record};
+    LVInputReceiver input_rx = {.endpoint = g_ep_out, .running = &g_running, .log = ipc_record, .rumble = enqueue_rumble};
     if (g_ep_out) {
         alignas(0x1000) static u8 input_stack[0x4000];
         Result rc = threadCreate(&input_thread, lvInputReceive, &input_rx, input_stack, sizeof(input_stack), 0x30, 3);

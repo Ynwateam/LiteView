@@ -72,6 +72,42 @@ if "lv_on_forward" not in text:
             }""")
     sessions.write_text(text)
 
+if "lv_on_vi_layout" not in text:
+    anchor = "    Result ServerSession::ForwardRequest(const cmif::ServiceDispatchContext &ctx) const {"
+    reply = "            const auto response = hipcParseResponse(message_buffer);"
+    assert text.count(anchor) == text.count(reply) == 1
+    text = text.replace(anchor,
+        '    extern "C" __attribute__((weak)) void lv_on_vi_layout(const void *, u64, const void *, size_t);\n' + anchor)
+    text = text.replace(reply, reply + """
+            // Observe 8225 without changing the applet's request or reply ABI.
+            if (lv_on_vi_layout && liteview_copy_request.meta.num_recv_buffers == 1) {
+                const bool domain = serviceIsDomain(util::GetReference(m_forward_service).get());
+                const auto words = liteview_copy_request.data.data_words;
+                const auto *request = static_cast<const u8 *>(
+                    cmifGetAlignedDataStart(words, m_saved_message.GetPointer()));
+                if (domain) request += sizeof(CmifDomainInHeader);
+                const auto request_end = reinterpret_cast<const u8 *>(words + liteview_copy_request.meta.num_data_words);
+                if (request <= request_end && static_cast<size_t>(request_end - request) >= sizeof(CmifInHeader)) {
+                    const auto *header = reinterpret_cast<const CmifInHeader *>(request);
+                    if (header->magic == CMIF_IN_HEADER_MAGIC && header->command_id == 8225u) {
+                        const auto *out = static_cast<const u8 *>(cmifGetAlignedDataStart(response.data_words, message_buffer));
+                        if (domain) out += sizeof(CmifDomainOutHeader);
+                        const auto end = reinterpret_cast<const u8 *>(response.data_words + response.num_data_words);
+                        constexpr size_t StoreBytesOffset = 8;
+                        if (out <= end && static_cast<size_t>(end - out) >= sizeof(CmifOutHeader) + StoreBytesOffset + sizeof(u64)) {
+                            const auto *out_header = reinterpret_cast<const CmifOutHeader *>(out);
+                            if (out_header->magic == CMIF_OUT_HEADER_MAGIC && R_SUCCEEDED(out_header->result)) {
+                                u64 bytes = 0;
+                                std::memcpy(&bytes, out + sizeof(CmifOutHeader) + StoreBytesOffset, sizeof(bytes));
+                                const auto *buf = liteview_copy_request.data.recv_buffers;
+                                lv_on_vi_layout(ctx.srv_obj, bytes, hipcGetBufferAddress(buf), hipcGetBufferSize(buf));
+                            }
+                        }
+                    }
+                }
+            }""")
+    sessions.write_text(text)
+
 if "lv_on_session_event" not in text:
     entry = "    Result ServerSessionManager::ProcessRequest(ServerSession *session, const cmif::PointerAndSize &message) {"
     dispatch = "                R_RETURN(this->DispatchManagerRequest(session, in_message, out_message));"

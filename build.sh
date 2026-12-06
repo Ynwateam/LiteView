@@ -16,7 +16,7 @@ xcrun clang -O2 -Wall -fobjc-arc -mmacosx-version-min=26.0 -arch arm64 src/*.m \
     -Wl,-rpath,@executable_path/../Frameworks \
     -framework Cocoa -framework AVFoundation -framework Metal -framework MetalFX -framework VideoToolbox \
     -framework QuartzCore -framework CoreImage -framework CoreMedia -framework CoreVideo -framework ImageIO -framework UniformTypeIdentifiers \
-    -framework GameController -framework Carbon \
+    -framework GameController -framework CoreHaptics -framework Carbon \
     -o "$app/MacOS/LiteView"
 codesign --force --sign - "$app/Frameworks/libusb-1.0.0.dylib"
 codesign --force --sign - build/LiteView.app

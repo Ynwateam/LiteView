@@ -1,10 +1,14 @@
 #include "input.h"
 #include <stdalign.h>
+#include <math.h>
 
 #define LV_INPUT_TIMEOUT_NS 2000000000ULL
 #define LV_INPUT_RETRY_NS   1000000000ULL
 #define LV_INPUT_CHECK_NS   5000000000ULL
 #define LV_USB_WAIT_NS        25000000ULL
+#define LV_MOTION_TIMEOUT_NS 750000000ULL
+#define LV_RUMBLE_PERIOD_NS   25000000ULL
+#define LV_RUMBLE_REFRESH_NS  75000000ULL
 
 // Each DMA transfer owns an entire page. HDLS also needs page-aligned transfer memory.
 alignas(0x1000) static u8 g_input_dma[0x1000];
@@ -14,6 +18,8 @@ _Static_assert(sizeof(HiddbgHdlsStateList) <= sizeof(g_hdls_work), "HDLS work bu
 typedef struct {
     HiddbgHdlsHandle handle;
     LVPadState last;
+    LVPadMotion lastMotion;
+    bool motionActive;
     u64 retry;
     u64 next_check;
     bool attached;
@@ -24,7 +30,11 @@ typedef struct {
     HiddbgHdlsSessionId session;
     Pad pads[LVInputSlots];
     bool open;
+    bool rumbleOpen;
+    bool rumbleReadLogged;
+    bool rumbleSignalLogged;
     u64 retry;
+    u64 rumbleRetry;
 } Pads;
 
 static HiddbgHdlsState hidState(LVPadState pad) {
@@ -54,9 +64,81 @@ static void detachPads(Pads *pads, void (*log)(const char *, Result)) {
     }
 }
 
+static u32 bodyColor(unsigned slot) {
+    return 0x4c5600ffu | (slot << 8);
+}
+
+static u32 buttonColor(unsigned slot) {
+    return 0x4c5700ffu | (slot << 8);
+}
+
+static void closeRumble(Pads *pads) {
+    if (!pads->rumbleOpen) return;
+    hidExit();
+    pads->rumbleOpen = false;
+}
+
+static u8 vibrationAmplitude(float value) {
+    if (!isfinite(value) || value <= 0.0f) return 0;
+    if (value >= 1.0f) return 255;
+    return (u8)(value * 255.0f + 0.5f);
+}
+
+static LVInputRumble readRumble(Pads *pads, u8 mask, u64 now, void (*log)(const char *, Result)) {
+    LVInputRumble report = lvInputRumbleNeutral();
+    if (!mask || !pads->open) {
+        closeRumble(pads);
+        return report;
+    }
+    if (!pads->rumbleOpen) {
+        if (now < pads->rumbleRetry) return report;
+        pads->rumbleRetry = now + LV_INPUT_RETRY_NS;
+        const Result rc = hidInitialize();
+        log("input_rumble_hid", rc);
+        if (R_FAILED(rc)) return report;
+        pads->rumbleOpen = true;
+    }
+
+    // Match the exact colors assigned to our virtual controller. Slot numbers
+    // are not Nintendo player numbers when physical controllers are connected.
+    for (unsigned player = 0; player < 8; ++player) {
+        const HidNpadIdType id = (HidNpadIdType)player;
+        if (!(hidGetNpadStyleSet(id) & HidNpadStyleTag_NpadFullKey)) continue;
+        HidNpadControllerColor color;
+        if (R_FAILED(hidGetNpadControllerColorSingle(id, &color))) continue;
+        for (unsigned slot = 0; slot < LVInputSlots; ++slot) {
+            if (!(mask & (1u << slot)) || !pads->pads[slot].attached ||
+                (color.main & 0xFFFFFF00u) != (bodyColor(slot) & 0xFFFFFF00u) ||
+                (color.sub & 0xFFFFFF00u) != (buttonColor(slot) & 0xFFFFFF00u)) continue;
+            for (unsigned side = 0; side < 2; ++side) {
+                HidVibrationDeviceHandle handle = {
+                    .npad_style_index = 3, .player_number = player, .device_idx = side,
+                };
+                HidVibrationValue value;
+                const Result rc = hidGetActualVibrationValue(handle, &value);
+                if (!pads->rumbleReadLogged) {
+                    pads->rumbleReadLogged = true;
+                    log("input_rumble_read", rc);
+                }
+                if (R_FAILED(rc)) continue;
+                const u8 low = vibrationAmplitude(value.amp_low);
+                const u8 high = vibrationAmplitude(value.amp_high);
+                if (low > report.pads[slot].low) report.pads[slot].low = low;
+                if (high > report.pads[slot].high) report.pads[slot].high = high;
+                if ((low || high) && !pads->rumbleSignalLogged) {
+                    pads->rumbleSignalLogged = true;
+                    log("input_rumble_signal", 0);
+                }
+            }
+        }
+    }
+    return report;
+}
+
 static void closeSession(Pads *pads, void (*log)(const char *, Result)) {
     if (!pads->open) return;
     detachPads(pads, log);
+    closeRumble(pads);
     Result rc = hiddbgReleaseHdlsWorkBuffer(pads->session);
     if (R_FAILED(rc)) log("input_release", rc);
     hiddbgExit();
@@ -82,7 +164,8 @@ static bool ensureSession(Pads *pads, u64 now, void (*log)(const char *, Result)
     return true;
 }
 
-static void applyReport(Pads *pads, const LVInputReport *report, u64 now, void (*log)(const char *, Result)) {
+static void applyReport(Pads *pads, const LVInputReport *report, const LVInputMotion *motion,
+                        u64 now, void (*log)(const char *, Result)) {
     if (!report->active) {
         detachPads(pads, log);
         return;
@@ -107,11 +190,11 @@ static void applyReport(Pads *pads, const LVInputReport *report, u64 now, void (
             continue;
         }
         if (!pad->attached) {
-            static const HiddbgHdlsDeviceInfo info = {
+            const HiddbgHdlsDeviceInfo info = {
                 .deviceType = HidDeviceType_FullKey3,
                 .npadInterfaceType = HidNpadInterfaceType_USB,
-                .singleColorBody = 0x303030ff,
-                .singleColorButtons = 0x202020ff,
+                .singleColorBody = bodyColor(i),
+                .singleColorButtons = buttonColor(i),
                 .colorLeftGrip = 0x303030ff,
                 .colorRightGrip = 0x303030ff,
             };
@@ -123,7 +206,11 @@ static void applyReport(Pads *pads, const LVInputReport *report, u64 now, void (
             }
             pad->attached = true;
         }
-        if (pad->applied && !memcmp(&pad->last, input, sizeof(*input))) {
+        const bool motionActive = hosversionAtLeast(12, 0, 0) && (motion->motion_mask & (1u << i));
+        const LVPadMotion *sensor = &motion->pads[i];
+        if (pad->applied && !memcmp(&pad->last, input, sizeof(*input)) &&
+            pad->motionActive == motionActive &&
+            (!motionActive || !memcmp(&pad->lastMotion, sensor, sizeof(*sensor)))) {
             if (now < pad->next_check) continue;
             pad->next_check = now + LV_INPUT_CHECK_NS;
             bool attached = false;
@@ -137,6 +224,20 @@ static void applyReport(Pads *pads, const LVInputReport *report, u64 now, void (
             return;
         }
         HiddbgHdlsState state = hidState(*input);
+        if (motionActive || pad->motionActive) {
+            state.attribute = HiddbgHdlsAttribute_HasVirtualSixAxisSensorAcceleration |
+                              HiddbgHdlsAttribute_HasVirtualSixAxisSensorAngle;
+            state.six_axis_sensor_acceleration = (HidVector){
+                motionActive ? sensor->acceleration[0] / (float)LVMotionAccelerationScale : 0.0f,
+                motionActive ? sensor->acceleration[1] / (float)LVMotionAccelerationScale : 0.0f,
+                motionActive ? sensor->acceleration[2] / (float)LVMotionAccelerationScale : 1.0f,
+            };
+            if (motionActive) state.six_axis_sensor_angle = (HidVector){
+                sensor->angle[0] / (float)LVMotionAngleScale,
+                sensor->angle[1] / (float)LVMotionAngleScale,
+                sensor->angle[2] / (float)LVMotionAngleScale,
+            };
+        }
         Result rc = hiddbgSetHdlsState(pad->handle, &state);
         if (R_FAILED(rc)) {
             log("input_state", rc);
@@ -146,6 +247,8 @@ static void applyReport(Pads *pads, const LVInputReport *report, u64 now, void (
         }
         if (!pad->applied) log("input_state", 0);
         pad->last = *input;
+        pad->lastMotion = *sensor;
+        pad->motionActive = motionActive;
         pad->applied = true;
         pad->next_check = now + LV_INPUT_CHECK_NS;
     }
@@ -155,18 +258,48 @@ void lvInputReceive(void *context) {
     const LVInputReceiver *rx = context;
     UsbDsEndpoint *endpoint = rx->endpoint;
     Pads pads = {0};
-    u64 last_valid = armGetSystemTick();
+    LVInputReport input = lvInputNeutral();
+    LVInputMotion motion = lvInputMotionNeutral();
+    LVInputRumble lastRumble = lvInputRumbleNeutral();
+    u64 last_valid = armGetSystemTick(), lastMotion = 0;
+    u64 rumblePoll = 0, rumbleSent = 0;
     u32 urb_id = 0;
     bool pending = false;
     bool cancelling = false;
 
     while (atomic_load_explicit(rx->running, memory_order_relaxed)) {
         const u64 tick = armGetSystemTick();
-        if (pads.open && armTicksToNs(tick - last_valid) >= LV_INPUT_TIMEOUT_NS)
+        const u64 now = armTicksToNs(tick);
+        if (input.active && armTicksToNs(tick - last_valid) >= LV_INPUT_TIMEOUT_NS) {
+            input = lvInputNeutral();
+            motion = lvInputMotionNeutral();
+            lastMotion = 0;
             detachPads(&pads, rx->log);
+        }
+        if (lastMotion && now - lastMotion >= LV_MOTION_TIMEOUT_NS) {
+            motion = lvInputMotionNeutral();
+            lastMotion = 0;
+            applyReport(&pads, &input, &motion, now, rx->log);
+        }
+        if (now >= rumblePoll) {
+            rumblePoll = now + LV_RUMBLE_PERIOD_NS;
+            const u8 requested = motion.rumble_mask & input.active;
+            const LVInputRumble sample = readRumble(&pads, requested, now, rx->log);
+            const LVInputRumble silence = lvInputRumbleNeutral();
+            if (memcmp(&sample, &lastRumble, sizeof(sample)) ||
+                (memcmp(&sample, &silence, sizeof(sample)) && now - rumbleSent >= LV_RUMBLE_REFRESH_NS)) {
+                if (rx->rumble) rx->rumble(&sample);
+                lastRumble = sample;
+                rumbleSent = now;
+            }
+        }
         if (!pending) {
             UsbState state;
             if (R_FAILED(usbDsGetState(&state)) || state != UsbState_Configured) {
+                input = lvInputNeutral();
+                motion = lvInputMotionNeutral();
+                lastMotion = 0;
+                closeRumble(&pads);
                 detachPads(&pads, rx->log);
                 svcSleepThread(LV_USB_WAIT_NS);
                 continue;
@@ -182,6 +315,10 @@ void lvInputReceive(void *context) {
         if (R_FAILED(eventWait(&endpoint->CompletionEvent, LV_USB_WAIT_NS))) {
             UsbState state;
             if (!cancelling && R_SUCCEEDED(usbDsGetState(&state)) && state != UsbState_Configured) {
+                input = lvInputNeutral();
+                motion = lvInputMotionNeutral();
+                lastMotion = 0;
+                closeRumble(&pads);
                 detachPads(&pads, rx->log);
                 cancelling = R_SUCCEEDED(usbDsEndpoint_Cancel(endpoint));
             }
@@ -198,9 +335,21 @@ void lvInputReceive(void *context) {
         armDCacheFlush(g_input_dma, 64);
         LVInputReport report;
         memcpy(&report, g_input_dma, sizeof(report));
-        if (!lvInputValid(&report)) continue;
-        last_valid = armGetSystemTick();
-        applyReport(&pads, &report, armTicksToNs(last_valid), rx->log);
+        const u64 receivedAt = armGetSystemTick();
+        if (lvInputValid(&report)) {
+            const u32 lost = input.active & ~report.active;
+            motion.motion_mask &= ~lost;
+            motion.rumble_mask &= ~lost;
+            input = report;
+            last_valid = receivedAt;
+        } else {
+            LVInputMotion update;
+            memcpy(&update, g_input_dma, sizeof(update));
+            if (!lvInputMotionValid(&update)) continue;
+            motion = update;
+            lastMotion = armTicksToNs(receivedAt);
+        }
+        applyReport(&pads, &input, &motion, armTicksToNs(receivedAt), rx->log);
     }
     if (pending) usbDsEndpoint_Cancel(endpoint);
     closeSession(&pads, rx->log);

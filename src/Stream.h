@@ -15,7 +15,7 @@ typedef BOOL (^LVActive)(void);
 - (BOOL)configure:(NSData *)sets;
 - (BOOL)decode:(NSData *)avcc pts:(uint64_t)pts output:(void (^)(CVPixelBufferRef))output;
 @end
-NSString *LVReadUSB(LVActive active,LVPacket receive,void (^status)(NSString *, BOOL inputAvailable, BOOL homeAvailable),
-                    LVInputReport (^input)(void));
+NSString *LVReadUSB(LVActive active,LVPacket receive,void (^status)(NSString *, BOOL inputAvailable, BOOL homeAvailable, BOOL advancedInput),
+                    LVInputReport (^input)(void), LVInputMotion (^motion)(void));
 BOOL LVUSBHasDevice(void);
 void LVWakeUSBInput(void);

@@ -4,6 +4,7 @@
 #include "bridge.h"
 #include "nvmap.hpp"
 #include "parcel.hpp"
+#include "shared_ui.hpp"
 
 static_assert(sizeof(NativeHandle) == 12);
 static_assert(offsetof(NvGraphicBuffer, nvmap_id) - sizeof(NativeHandle) == 4);
@@ -571,13 +572,31 @@ namespace {
         u64 address;
     };
     SharedUiPool ui_pool{};
+    LvViFrame ui_pending_reset{};
+    lv::vi::SharedUiLayout ui_layout{};
+    bool ui_layout_reported = false;
+    u32 ui_layout_generation = 1;
     u64 retry_ui_pool = 0;
 
-    SharedUiPool FindSharedUiPool(u64 now) {
+    const lv::vi::SharedUiLayout &SharedUiLayoutForDisplay() {
+        // Preserve the known 20.5.0 handheld profile if HOME did not request
+        // a layout through the observed session. Never override a rejected reply.
+        if (ui_layout_reported || hosversionGet() != MAKEHOSVERSION(20, 5, 0)) return ui_layout;
+        static const auto legacy = [] {
+            lv::vi::SharedUiLayout layout{};
+            layout.count = 7;
+            layout.usable = (1u << layout.count) - 1u;
+            layout.bytes = layout.count * LV_UI_SLOT_BYTES;
+            for (u32 slot = 0; slot < layout.count; ++slot) layout.offsets[slot] = slot * LV_UI_SLOT_BYTES;
+            return layout;
+        }();
+        return legacy;
+    }
+
+    SharedUiPool FindSharedUiPool(u64 now, const lv::vi::SharedUiLayout &layout) {
+        if (!layout.count) return {};
         if (ui_pool.address || now < retry_ui_pool) return ui_pool;
         retry_ui_pool = now + armNsToTicks(1000000000ULL);
-        // This geometry is specific to the handheld shared display on 20.5.0.
-        if (hosversionGet() != MAKEHOSVERSION(20, 5, 0)) return {};
 
         Result rc = pmdmntInitialize();
         if (R_FAILED(rc)) {
@@ -607,7 +626,7 @@ namespace {
             ::MemoryInfo info{};
             u32 pages = 0;
             if (R_FAILED(::svcQueryProcessMemory(&info, &pages, handle, at))) break;
-            if (info.addr && info.size == LV_UI_POOL_BYTES &&
+            if (info.addr && info.size == layout.bytes &&
                 info.device_refcount >= 2 && (info.attr & MemAttr_IsDeviceMapped) &&
                 (info.perm & Perm_R) && !(info.perm & Perm_X)) {
                 if (base) {
@@ -624,9 +643,15 @@ namespace {
             return {};
         }
         ui_pool = {pid.value, base};
-        Log("shared_ui_pool size=%u pid=%llu\n", LV_UI_POOL_BYTES,
+        Log("shared_ui_pool size=%u pid=%llu\n", layout.bytes,
             static_cast<unsigned long long>(ui_pool.pid));
         return ui_pool;
+    }
+
+    void FlushUiReset(u64 tick) {
+        if (!ui_pending_reset.frame.magic) return;
+        AMS_UNUSED(Capture(ui_pending_reset, tick));
+        ui_pending_reset = {};
     }
 
     class SystemDisplay : public sf::MitmServiceImplBase {
@@ -637,10 +662,12 @@ namespace {
         Result AcquireShared(sf::Out<SharedAcquire> out, u64 layer) {
             SharedAcquire response{};
             R_TRY(serviceDispatchInOut(m_forward_service.get(), 8254, layer, response));
-            if (IsTargetApplet(m_client_info.program_id) && ui_pool.address && ValidSlot(response.slot)) {
+            const u64 tick = armGetSystemTick();
+            FlushUiReset(tick);
+            const auto &layout = SharedUiLayoutForDisplay();
+            if (IsTargetApplet(m_client_info.program_id) && ui_pool.address && ValidSlot(response.slot, layout)) {
                 // Invalidate before returning the acquired slot to the renderer.
-                const u64 tick = armGetSystemTick();
-                LvViFrame message = MakeFrame(ui_pool, response.slot, LV_FRAME_FLAG_UI_ACQUIRE, tick);
+                LvViFrame message = MakeFrame(ui_pool, layout, response.slot, LV_FRAME_FLAG_UI_ACQUIRE, tick);
                 AMS_UNUSED(Capture(message, tick));
             }
             out.SetValue(response);
@@ -650,22 +677,24 @@ namespace {
         Result PresentShared(const SharedPresent &frame) {
             R_TRY(serviceDispatchIn(m_forward_service.get(), 8255, frame));
             if (!IsTargetApplet(m_client_info.program_id)) R_SUCCEED();
+            const u64 tick = armGetSystemTick();
+            FlushUiReset(tick);
             if (++presents == 1) {
                 Log("shared_ui_present tid=%016llx layer=%llu slot=%lld fences=%u crop=%d,%d,%d,%d xf=%u\n",
                     static_cast<unsigned long long>(m_client_info.program_id.value),
                     static_cast<unsigned long long>(frame.layer), static_cast<long long>(frame.slot),
                     frame.fence_count, frame.crop[0], frame.crop[1], frame.crop[2], frame.crop[3], frame.transform);
             }
-            if (!ValidSlot(frame.slot) || !frame.layer || !frame.fence_count ||
+            const auto &layout = SharedUiLayoutForDisplay();
+            if (!ValidSlot(frame.slot, layout) || !frame.layer || !frame.fence_count ||
                 frame.fence_count > LV_VI_MAX_FENCES || frame.transform ||
                 frame.crop[0] || frame.crop[1] ||
                 (frame.crop[2] && frame.crop[2] != LV_UI_WIDTH) ||
                 (frame.crop[3] && frame.crop[3] != LV_UI_HEIGHT)) R_SUCCEED();
 
-            const u64 tick = armGetSystemTick();
-            const auto pool = FindSharedUiPool(tick);
+            const auto pool = FindSharedUiPool(tick, layout);
             if (!pool.address) R_SUCCEED();
-            auto message = MakeFrame(pool, frame.slot, 0, tick);
+            auto message = MakeFrame(pool, layout, frame.slot, 0, tick);
             message.fence_count = frame.fence_count;
             for (u32 i = 0; i < frame.fence_count; ++i) message.fences[i] = frame.fences[i];
             const Result rc = Capture(message, tick);
@@ -680,20 +709,21 @@ namespace {
         u64 presents = 0;
         u64 offers = 0;
 
-        static bool ValidSlot(s64 slot) {
-            return slot >= 0 && slot < LV_UI_SLOT_COUNT;
+        static bool ValidSlot(s64 slot, const lv::vi::SharedUiLayout &layout) {
+            return slot >= 0 && slot < layout.count && (layout.usable & (1u << slot));
         }
 
-        static LvViFrame MakeFrame(SharedUiPool pool, s64 slot, u64 flags, u64 tick) {
+        static LvViFrame MakeFrame(SharedUiPool pool, const lv::vi::SharedUiLayout &layout,
+                                   s64 slot, u64 flags, u64 tick) {
             LvViFrame msg{};
             msg.program_id = LV_SYSTEM_VI_PROGRAM_ID;
             msg.process_id = pool.pid;
             msg.allocation_address = pool.address;
-            msg.allocation_size = LV_UI_POOL_BYTES;
+            msg.allocation_size = layout.bytes;
             msg.frame = {
-                .magic = LV_CAP_MAGIC, .nvmap_id = 1u, .syncpt_id = 0, .syncpt_val = 0,
+                .magic = LV_CAP_MAGIC, .nvmap_id = static_cast<u32>(slot) + 1u, .syncpt_id = ui_layout_generation, .syncpt_val = 0,
                 .width = LV_UI_WIDTH, .height = LV_UI_HEIGHT, .pitch = LV_UI_PITCH,
-                .offset = static_cast<u32>(slot) * LV_UI_SLOT_BYTES,
+                .offset = layout.offsets[slot],
                 .block_height_log2 = LV_UI_BLOCK_HEIGHT_LOG2, .pixel_format = PIXEL_FORMAT_RGBA_8888,
                 .frame_seq = ++capture_sequence, .pts_us = armTicksToNs(tick) / 1000,
                 .reserved = LV_FRAME_FLAG_APPLET | LV_FRAME_FLAG_SHARED_UI | flags,
@@ -883,4 +913,42 @@ extern "C" void lv_on_forward(u32 cmd_id, u32 out_moves, u32 in_bufs, u32 out_bu
         seen[count++] = {cmd_id, out_moves};
         ams::liteview::Log("fwd cmd=%u moves=%u in=%u out=%u\n", cmd_id, out_moves, in_bufs, out_bufs);
     }
+}
+
+extern "C" void lv_on_vi_layout(const void *object, uint64_t bytes, const void *payload, size_t length) {
+    using namespace ams::liteview;
+    {
+        std::scoped_lock lock(tracked_lock);
+        const auto *tracked = FindTrackedObject(object);
+        if (!tracked || tracked->tid != 0x0100000000001000ULL ||
+            std::strcmp(tracked->role, "vi_system")) return;
+    }
+    lv::vi::SharedUiLayout next{};
+    const bool valid = lv::vi::ParseSharedUiLayout(bytes, payload, length, next);
+    const bool changed = std::memcmp(&next, &ui_layout, sizeof(next)) != 0;
+    if (ui_layout_reported && !changed) return;
+    Log("shared_ui_layout valid=%u bytes=%llu slots=%u usable=%04x\n",
+        valid ? 1u : 0u, static_cast<unsigned long long>(bytes), next.count, next.usable);
+    if (ui_pool.address) {
+        const auto &previous = SharedUiLayoutForDisplay();
+        LvViFrame reset{};
+        reset.program_id = LV_SYSTEM_VI_PROGRAM_ID;
+        reset.process_id = ui_pool.pid;
+        reset.allocation_address = ui_pool.address;
+        reset.allocation_size = previous.bytes;
+        reset.frame = {
+            .magic = LV_CAP_MAGIC,
+            .nvmap_id = 1u,
+            .syncpt_id = ui_layout_generation,
+            .frame_seq = ++capture_sequence,
+            .reserved = LV_FRAME_FLAG_APPLET | LV_FRAME_FLAG_SHARED_UI | LV_FRAME_FLAG_UI_RESET,
+        };
+        // The forwarded reply is still in TLS. The next typed call sends the reset.
+        ui_pending_reset = reset;
+    }
+    ui_layout_reported = true;
+    ++ui_layout_generation;
+    ui_layout = next;
+    ui_pool = {};
+    retry_ui_pool = 0;
 }
