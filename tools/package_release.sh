@@ -69,10 +69,14 @@ JSON
 
 mkdir -p "$sd_stage/switch/.overlays"
 cp "$OVL" "$sd_stage/switch/.overlays/LiteView.ovl"
+cat > "$sd_stage/switch/README-overlays-hidden.txt" << 'TXT'
+В этой папке находится скрытая подпапка .overlays/LiteView.ovl.
+macOS Finder (без Cmd+Shift+.) и OpenMTP по умолчанию её скрывают.
+Видимая копия оверлея лежит в корне архива: LiteView.ovl
+TXT
 
-# Visible copy of LiteView.ovl for OpenMTP / Finder users (since .overlays is hidden by default)
-mkdir -p "$sd_stage/Overlay-for-OpenMTP"
-cp "$OVL" "$sd_stage/Overlay-for-OpenMTP/LiteView.ovl"
+# Visible copy of LiteView.ovl in archive root for OpenMTP / Finder users
+cp "$OVL" "$sd_stage/LiteView.ovl"
 
 # macOS one-click SD installer (safely merges atmosphere + switch/.overlays via ditto)
 cat > "$sd_stage/Install-to-Switch-SD.command" << 'CMD'
@@ -142,7 +146,7 @@ cat > "$sd_stage/README-INSTALL.txt" << 'TXT'
 2) Через OpenMTP / DBI (MTP):
    - Папки с точкой (switch/.overlays) в OpenMTP и Finder по умолчанию скрыты.
    - Скопируйте папку atmosphere в корень SD-карты.
-   - Файл Overlay-for-OpenMTP/LiteView.ovl скопируйте на Switch в папку switch/.overlays/
+   - Файл LiteView.ovl из корня архива скопируйте на Switch в папку switch/.overlays/
      (в OpenMTP включите «Show Hidden Files» в настройках, чтобы увидеть .overlays).
 
 3) Windows / распаковка напрямую в корень SD:
@@ -150,7 +154,7 @@ cat > "$sd_stage/README-INSTALL.txt" << 'TXT'
 TXT
 
 SD_ZIP="LiteView-${VER}-Switch-SD.zip"
-(cd "$sd_stage" && zip -r -X "$OLDPWD/dist/$SD_ZIP" atmosphere switch Overlay-for-OpenMTP Install-to-Switch-SD.command README-INSTALL.txt >/dev/null)
+(cd "$sd_stage" && zip -r -X "$OLDPWD/dist/$SD_ZIP" atmosphere switch LiteView.ovl Install-to-Switch-SD.command README-INSTALL.txt >/dev/null)
 
 # 3. Checksums
 (cd dist && shasum -a 256 "$DMG_NAME" "$SD_ZIP" > SHA256SUMS.txt)

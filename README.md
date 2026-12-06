@@ -23,7 +23,7 @@
   > ⚠️ **Не нажимайте «Заменить» (Replace)** при ручном перетаскивании `atmosphere` в Finder, иначе macOS сотрёт остальное содержимое `/atmosphere` на карте. Используйте только **«Объединить» (Merge)** или скрипт `Install-to-Switch-SD.command`.
 - **Через OpenMTP / DBI (MTP) или Windows:**
   1. Скопируйте папку `atmosphere` в корень SD-карты (внутри модули `4200000000004C56` и `4200000000004c57`).
-  2. Скопируйте **`Overlay-for-OpenMTP/LiteView.ovl`** в `switch/.overlays/LiteView.ovl` на SD-карте. *(Папка `.overlays` начинается с точки и по умолчанию скрыта в OpenMTP и Finder; в Finder её можно показать нажатием `⌘⇧.`, в OpenMTP — опцией «Show Hidden Files».)*
+  2. Скопируйте **`LiteView.ovl`** (из корня архива) в `switch/.overlays/LiteView.ovl` на SD-карте. *(Папка `.overlays` начинается с точки и по умолчанию скрыта в OpenMTP и Finder; в Finder её можно показать нажатием `⌘⇧.`, в OpenMTP — опцией «Show Hidden Files».)*
 
 Затем перезагрузите Switch в **Atmosphère**, подключите кабель **USB-C ↔ Mac** и откройте **LiteView**.
 
