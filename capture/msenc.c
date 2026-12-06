@@ -631,18 +631,13 @@ static Result run_probe_session(uint32_t width, uint32_t height,
     }
     nvClose(probe_ch);
 
-    MmuRequest mmu_req = {0}, mmu_req2 = {0};
-    bool mmu_ok = false, mmu_ok2 = false;
+    MmuRequest mmu_req = {0};
+    bool mmu_ok = false;
     if (R_SUCCEEDED(mmuInitialize())) {
         if (R_SUCCEEDED(mmuRequestInitialize(&mmu_req, MmuModuleId_Nvenc, 0, true))) {
             mmu_ok = true;
             mmuRequestSetAndWait(&mmu_req, 537600000u, -1);
             mmuRequestGet(&mmu_req, &out->clock_hz);
-        }
-        if (R_SUCCEEDED(mmuRequestInitialize(&mmu_req2, (MmuModuleId)6, 0, true))) {
-            mmu_ok2 = true;
-            mmuRequestSetAndWait(&mmu_req2, 537600000u, -1);
-            if (!out->clock_hz) mmuRequestGet(&mmu_req2, &out->clock_hz);
         }
     }
 
@@ -662,7 +657,6 @@ static Result run_probe_session(uint32_t width, uint32_t height,
                            mode, tag, &res);
     *out = res;
 
-    if (mmu_ok2) mmuRequestFinalize(&mmu_req2);
     if (mmu_ok) mmuRequestFinalize(&mmu_req);
     mmuExit();
     nvMapExit();
@@ -722,9 +716,7 @@ struct LvNvenc {
     bool       fast_intra;
     bool       pure_intra;
     MmuRequest mmu_req;
-    MmuRequest mmu_req2;
     bool       mmu_ok;
-    bool       mmu_ok2;
     bool       mmu_inited;
     bool       nv_up;
     void      *dyn_heap;
@@ -854,11 +846,6 @@ static LvNvenc *nvenc_open_internal(uint32_t width, uint32_t height, uint32_t qp
             enc->mmu_ok = true;
             mmuRequestSetAndWait(&enc->mmu_req, target_hz, -1);
             mmuRequestGet(&enc->mmu_req, &enc->clock_hz);
-        }
-        if (R_SUCCEEDED(mmuRequestInitialize(&enc->mmu_req2, (MmuModuleId)6, 0, true))) {
-            enc->mmu_ok2 = true;
-            mmuRequestSetAndWait(&enc->mmu_req2, target_hz, -1);
-            if (!enc->clock_hz) mmuRequestGet(&enc->mmu_req2, &enc->clock_hz);
         }
     }
 
@@ -1023,7 +1010,6 @@ void lv_nvenc_close(LvNvenc *enc) {
         enc->dyn_heap_size = 0;
     }
     if (enc->channel) nvClose(enc->channel);
-    if (enc->mmu_ok2) mmuRequestFinalize(&enc->mmu_req2);
     if (enc->mmu_ok) mmuRequestFinalize(&enc->mmu_req);
     if (enc->mmu_inited) mmuExit();
     if (enc->nv_up) {
@@ -1072,6 +1058,11 @@ Result lv_nvenc_set_bitrate(LvNvenc *enc, uint32_t bitrate_mbps) {
 void lv_nvenc_force_idr(LvNvenc *enc) {
     if (!enc) return;
     enc->force_idr = true;
+}
+
+bool lv_nvenc_will_idr(const LvNvenc *enc) {
+    if (!enc) return true;
+    return enc->force_idr || enc->all_idr_fallback || !enc->have_ref || (enc->gop_pos >= enc->gop_len);
 }
 
 void lv_nvenc_get_sps_pps(const LvNvenc *enc, const uint8_t **sps, uint32_t *sps_len,

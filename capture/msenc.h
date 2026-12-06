@@ -56,6 +56,7 @@ NvMap *lv_nvenc_input_nvmap(LvNvenc *enc, uint32_t *out_pitch, uint32_t *out_uv_
                             uint32_t *out_enc_w, uint32_t *out_enc_h);
 Result lv_nvenc_set_bitrate(LvNvenc *enc, uint32_t bitrate_mbps);
 void lv_nvenc_force_idr(LvNvenc *enc);
+bool lv_nvenc_will_idr(const LvNvenc *enc);
 void lv_nvenc_get_sps_pps(const LvNvenc *enc, const uint8_t **sps, uint32_t *sps_len,
                           const uint8_t **pps, uint32_t *pps_len);
 uint32_t lv_nvenc_clock_hz(const LvNvenc *enc);

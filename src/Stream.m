@@ -9,23 +9,46 @@
 @implementation LVParser {
     NSMutableData *_pending;
 }
-- (instancetype)init { if ((self=[super init])) _pending=[NSMutableData data]; return self; }
+- (instancetype)init {
+    if ((self = [super init])) _pending = [NSMutableData dataWithCapacity:512 * 1024];
+    return self;
+}
 - (BOOL)atBoundary { return !_pending.length; }
 - (BOOL)push:(NSData *)chunk packet:(LVPacket)receive {
-    [_pending appendData:chunk];
-    NSUInteger offset=0;
-    while (_pending.length-offset>=20) {
-        const uint8_t *p=(const uint8_t *)_pending.bytes+offset;
-        uint32_t length; uint64_t pts;
-        memcpy(&length,p+8,4); memcpy(&pts,p+12,8);
-        length=CFSwapInt32LittleToHost(length); pts=CFSwapInt64LittleToHost(pts);
-        if (memcmp(p,"LV01",4) || p[4]<1 || p[4]>5 || !length || length>8*1024*1024 ||
-            (p[4]==3 && (length%4 || length>19200)) || (p[4]==4 && length>4096)) return NO;
-        if (_pending.length-offset-20<length) break;
-        receive(p[4],pts,[NSData dataWithBytes:p+20 length:length]);
-        offset+=20+length;
+    return [self pushBytes:(const uint8_t *)chunk.bytes length:chunk.length packet:receive];
+}
+- (BOOL)pushBytes:(const uint8_t *)bytes length:(NSUInteger)len packet:(LVPacket)receive {
+    if (!len || !bytes) return YES;
+    const uint8_t *src = bytes;
+    NSUInteger total = len;
+    BOOL usingPending = (_pending.length > 0);
+    if (usingPending) {
+        [_pending appendBytes:bytes length:len];
+        src = (const uint8_t *)_pending.bytes;
+        total = _pending.length;
     }
-    if (offset) [_pending replaceBytesInRange:NSMakeRange(0,offset) withBytes:NULL length:0];
+    NSUInteger offset = 0;
+    while (total - offset >= 20) {
+        const uint8_t *p = src + offset;
+        uint32_t length; uint64_t pts;
+        memcpy(&length, p + 8, 4); memcpy(&pts, p + 12, 8);
+        length = CFSwapInt32LittleToHost(length); pts = CFSwapInt64LittleToHost(pts);
+        if (memcmp(p, "LV01", 4) || p[4] < 1 || p[4] > 5 || !length || length > 8 * 1024 * 1024 ||
+            (p[4] == 3 && (length % 4 || length > 19200)) || (p[4] == 4 && length > 4096)) return NO;
+        if (total - offset - 20 < length) break;
+        receive(p[4], pts, [NSData dataWithBytes:p + 20 length:length]);
+        offset += 20 + length;
+    }
+    if (usingPending) {
+        if (offset == total) {
+            [_pending setLength:0];
+        } else if (offset > 0) {
+            memmove(_pending.mutableBytes, src + offset, total - offset);
+            [_pending setLength:total - offset];
+        }
+    } else if (offset < total) {
+        [_pending appendBytes:src + offset length:total - offset];
+    }
     return YES;
 }
 @end
@@ -110,6 +133,11 @@
     if (status) NSLog(@"VTDecompressionSessionCreate: %d", (int)status);
     return status==noErr;
 }
+static void lvReleaseNSDataBlock(void *refCon, void *doomedMemoryBlock, size_t sizeInBytes) {
+    (void)doomedMemoryBlock; (void)sizeInBytes;
+    if (refCon) CFRelease(refCon);
+}
+
 - (BOOL)decode:(NSData *)avcc pts:(uint64_t)pts output:(void (^)(CVPixelBufferRef))output {
     if (!_format) {
         _recovering = YES;
@@ -133,8 +161,10 @@
     }
     CMBlockBufferRef block=NULL; CMSampleBufferRef sample=NULL;
     size_t size=avcc.length;
-    OSStatus err=CMBlockBufferCreateWithMemoryBlock(NULL,NULL,size,NULL,NULL,0,size,0,&block);
-    if (!err) err=CMBlockBufferReplaceDataBytes(avcc.bytes,block,0,size);
+    void *retained = (__bridge_retained void *)avcc;
+    CMBlockBufferCustomBlockSource src = {0, NULL, lvReleaseNSDataBlock, retained};
+    OSStatus err=CMBlockBufferCreateWithMemoryBlock(NULL,(void *)avcc.bytes,size,NULL,&src,0,size,0,&block);
+    if (err && retained && !block) CFRelease(retained);
     CMSampleTimingInfo timing={kCMTimeInvalid,CMTimeMake(pts,1000000),kCMTimeInvalid};
     if (!err) err=CMSampleBufferCreateReady(NULL,block,_format,1,1,&timing,1,&size,&sample);
     if (!err && decision != LVH264Keyframe) {
@@ -287,6 +317,56 @@ static void sendInput(libusb_device_handle *handle, uint8_t endpoint, atomic_boo
     }
 }
 
+enum { LVUSBTransferCount = 4, LVUSBTransferBytes = 256 * 1024 };
+
+typedef struct {
+    LVParser *parser;
+    __unsafe_unretained LVPacket receive;
+    BOOL formatError;
+    BOOL stopping;
+    int inFlight;
+    NSString *errorText;
+} LVUSBRxCtx;
+
+static enum libusb_error mapTransferError(enum libusb_transfer_status st) {
+    switch (st) {
+        case LIBUSB_TRANSFER_NO_DEVICE: return LIBUSB_ERROR_NO_DEVICE;
+        case LIBUSB_TRANSFER_STALL: return LIBUSB_ERROR_PIPE;
+        case LIBUSB_TRANSFER_OVERFLOW: return LIBUSB_ERROR_OVERFLOW;
+        default: return LIBUSB_ERROR_IO;
+    }
+}
+
+static void LIBUSB_CALL onUSBRxTransfer(struct libusb_transfer *t) {
+    LVUSBRxCtx *rx = (LVUSBRxCtx *)t->user_data;
+    rx->inFlight--;
+    @autoreleasepool {
+        if (!rx->stopping) {
+            if (t->actual_length > 0 &&
+                (t->status == LIBUSB_TRANSFER_COMPLETED || t->status == LIBUSB_TRANSFER_TIMED_OUT)) {
+                if (![rx->parser pushBytes:t->buffer length:(NSUInteger)t->actual_length packet:rx->receive]) {
+                    rx->formatError = YES;
+                    rx->stopping = YES;
+                }
+            }
+            if (!rx->stopping && t->status != LIBUSB_TRANSFER_COMPLETED &&
+                t->status != LIBUSB_TRANSFER_TIMED_OUT && t->status != LIBUSB_TRANSFER_CANCELLED) {
+                rx->errorText = [NSString stringWithFormat:@"USB · %s", libusb_error_name(mapTransferError(t->status))];
+                rx->stopping = YES;
+            }
+            if (!rx->stopping) {
+                int sub = libusb_submit_transfer(t);
+                if (sub == 0) {
+                    rx->inFlight++;
+                } else {
+                    rx->errorText = [NSString stringWithFormat:@"USB · %s", libusb_error_name(sub)];
+                    rx->stopping = YES;
+                }
+            }
+        }
+    }
+}
+
 NSString *LVReadUSB(LVActive active,LVPacket receive,void (^status)(NSString *, BOOL, BOOL),
                     LVInputReport (^input)(void)) {
     libusb_context *ctx=NULL; int rc=libusb_init(&ctx);
@@ -317,17 +397,57 @@ NSString *LVReadUSB(LVActive active,LVPacket receive,void (^status)(NSString *, 
                 sendInput(h, epOut, &inputStop, inputWake, home, input);
             });
         }
-        LVParser *parser=[LVParser new]; unsigned char bytes[65536];
-        while (active()) { @autoreleasepool {
-            int received=0;
-            rc=libusb_bulk_transfer(h,ep,bytes,sizeof(bytes),&received,100);
-            if (received && ![parser push:[NSData dataWithBytes:bytes length:received] packet:receive]) {
-                failure=@"Ошибка формата потока LV01"; break;
+
+        LVUSBRxCtx rxCtx = {
+            .parser = [LVParser new],
+            .receive = receive,
+            .formatError = NO,
+            .stopping = NO,
+            .inFlight = 0,
+            .errorText = nil,
+        };
+        struct libusb_transfer *xfers[LVUSBTransferCount] = {0};
+        uint8_t *bufs[LVUSBTransferCount] = {0};
+        for (int i = 0; i < LVUSBTransferCount; i++) {
+            bufs[i] = malloc(LVUSBTransferBytes);
+            xfers[i] = libusb_alloc_transfer(0);
+            if (!bufs[i] || !xfers[i]) { rxCtx.stopping = YES; break; }
+            libusb_fill_bulk_transfer(xfers[i], h, ep, bufs[i], LVUSBTransferBytes, onUSBRxTransfer, &rxCtx, 100);
+            int sub = libusb_submit_transfer(xfers[i]);
+            if (sub == 0) {
+                rxCtx.inFlight++;
+            } else {
+                rxCtx.errorText = [NSString stringWithFormat:@"USB · %s", libusb_error_name(sub)];
+                rxCtx.stopping = YES;
+                break;
             }
-            if (rc && rc!=LIBUSB_ERROR_TIMEOUT) {
-                failure=[NSString stringWithFormat:@"USB · %s",libusb_error_name(rc)]; break;
+        }
+        while (active() && !rxCtx.stopping && rxCtx.inFlight > 0) {
+            struct timeval tv = {0, 20000};
+            int eh = libusb_handle_events_timeout_completed(ctx, &tv, NULL);
+            if (eh && eh != LIBUSB_ERROR_INTERRUPTED) {
+                rxCtx.errorText = [NSString stringWithFormat:@"USB · %s", libusb_error_name(eh)];
+                break;
             }
-        }}
+        }
+        rxCtx.stopping = YES;
+        for (int i = 0; i < LVUSBTransferCount; i++) {
+            if (xfers[i]) libusb_cancel_transfer(xfers[i]);
+        }
+        CFTimeInterval drainDeadline = CACurrentMediaTime() + 0.5;
+        while (rxCtx.inFlight > 0 && CACurrentMediaTime() < drainDeadline) {
+            struct timeval tv = {0, 20000};
+            libusb_handle_events_timeout_completed(ctx, &tv, NULL);
+        }
+        if (rxCtx.inFlight == 0) {
+            for (int i = 0; i < LVUSBTransferCount; i++) {
+                if (xfers[i]) libusb_free_transfer(xfers[i]);
+                free(bufs[i]);
+            }
+        }
+        if (rxCtx.formatError) failure = @"Ошибка формата потока LV01";
+        else if (rxCtx.errorText) failure = rxCtx.errorText;
+
         if (inputGroup) {
             atomic_store(&inputStop, true);
             dispatch_semaphore_signal(inputWake);

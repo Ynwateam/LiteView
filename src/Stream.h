@@ -5,6 +5,7 @@ typedef void (^LVPacket)(uint8_t kind, uint64_t pts, NSData *bytes);
 typedef BOOL (^LVActive)(void);
 @interface LVParser : NSObject
 - (BOOL)push:(NSData *)chunk packet:(LVPacket)receive;
+- (BOOL)pushBytes:(const uint8_t *)bytes length:(NSUInteger)length packet:(LVPacket)receive;
 @property(nonatomic,readonly) BOOL atBoundary;
 @end
 @interface LVDecoder : NSObject

@@ -73,6 +73,7 @@ alignas(0x1000) static u8 g_nvenc_workspace[LV_NVENC_WORKSPACE_BYTES];
 
 typedef struct {
     u8 kind;
+    bool ready;
     u64 pts;
     u32 len;
 } LVQueueItem;
@@ -82,6 +83,7 @@ static LVQueueItem g_ring[LV_RING_SLOTS];
 static u32 g_ring_head = 0;
 static u32 g_ring_tail = 0;
 static u32 g_ring_count = 0;
+static u32 g_ring_gen = 0;
 
 static u8 g_aring_bufs[LV_ARING_SLOTS][LV_MAX_APKT];
 static LVQueueItem g_aring[LV_ARING_SLOTS];
@@ -216,6 +218,7 @@ static bool ring_write_video_slot(u32 idx, u8 kind, u64 pts, const u8 *src, u32 
     memcpy(slot + 12, &pts, 8);
     memcpy(slot + 20, src, len);
     g_ring[idx].kind = kind;
+    g_ring[idx].ready = true;
     g_ring[idx].pts = pts;
     g_ring[idx].len = 20u + len;
     return true;
@@ -257,7 +260,7 @@ static bool ring_push(u8 kind, u64 pts, const u8 *src, u32 len) {
 
 static void ring_clear_locked_reset(void) {
     mutexLock(&g_ring_lock);
-    g_ring_head = 0; g_ring_tail = 0; g_ring_count = 0;
+    g_ring_head = 0; g_ring_tail = 0; g_ring_count = 0; g_ring_gen++;
     mutexUnlock(&g_ring_lock);
 
     mutexLock(&g_aring_lock);
@@ -538,11 +541,17 @@ static void usb_sender_thread_fn(void *arg) {
 
         if (!have) {
             mutexLock(&g_ring_lock);
-            if (g_ring_count > 0) {
+            if (g_ring_count > 0 && g_ring[g_ring_head].ready) {
                 u32 idx = g_ring_head;
                 kind = g_ring[idx].kind;
                 pts = g_ring[idx].pts;
                 len = g_ring[idx].len;
+                if (kind == 0) {
+                    g_ring_head = (g_ring_head + 1) % LV_RING_SLOTS;
+                    g_ring_count--;
+                    mutexUnlock(&g_ring_lock);
+                    continue;
+                }
                 // Keep the head occupied until the sole USB consumer is done.
                 // Page-aligned g_ring_bufs holds the LV01 header + payload for zero-copy DMA.
                 ring_pkt = g_ring_bufs[idx];
@@ -600,38 +609,97 @@ static void record_sent_stats(u32 source, u32 enc_us) {
     mutexUnlock(&g_state_lock);
 }
 
-static bool ring_push_avcc_atomic(u64 pts, const u8 *avcc, u32 avcc_len, bool with_headers) {
-    if (!with_headers) return ring_push(2, pts, avcc, avcc_len);
-    if (!avcc || !avcc_len || avcc_len > LV_MAX_PKT_DATA || g_sps_len == 0 || g_pps_len == 0) {
+static Result ring_encode_avcc_zerocopy(LvNvenc *enc, u64 pts, u32 *avcc_len_out, u32 *enc_us_out, bool *queued_out) {
+    *avcc_len_out = 0;
+    *enc_us_out = 0;
+    *queued_out = false;
+    bool expect_hdr = lv_nvenc_will_idr(enc) || g_sets_dirty || g_need_headers;
+    if (expect_hdr && (g_sps_len == 0 || g_pps_len == 0)) {
         g_need_headers = true;
-        return false;
+        return MAKERESULT(Module_Libnx, LibnxError_BadInput);
     }
-    u8 sets[520];
-    u32 pos = 0;
-    sets[pos++] = (u8)(g_sps_len >> 8);
-    sets[pos++] = (u8)(g_sps_len & 0xff);
-    memcpy(sets + pos, g_sps, g_sps_len); pos += g_sps_len;
-    sets[pos++] = (u8)(g_pps_len >> 8);
-    sets[pos++] = (u8)(g_pps_len & 0xff);
-    memcpy(sets + pos, g_pps, g_pps_len); pos += g_pps_len;
 
+    u8 sets[520];
+    u32 sets_len = 0;
+    if (expect_hdr) {
+        sets[sets_len++] = (u8)(g_sps_len >> 8);
+        sets[sets_len++] = (u8)(g_sps_len & 0xff);
+        memcpy(sets + sets_len, g_sps, g_sps_len); sets_len += g_sps_len;
+        sets[sets_len++] = (u8)(g_pps_len >> 8);
+        sets[sets_len++] = (u8)(g_pps_len & 0xff);
+        memcpy(sets + sets_len, g_pps, g_pps_len); sets_len += g_pps_len;
+    }
+
+    const u32 need_slots = expect_hdr ? 2u : 1u;
+    u32 idx0 = 0, idx1 = 0, gen = 0;
     mutexLock(&g_ring_lock);
-    if (g_ring_count + 2u > LV_RING_SLOTS) {
+    if (g_ring_count + need_slots > LV_RING_SLOTS) {
         g_need_headers = true;
         mutexUnlock(&g_ring_lock);
-        return false;
+        lv_nvenc_force_idr(enc);
+        return 0;
     }
-    u32 idx0 = g_ring_tail;
-    u32 idx1 = (g_ring_tail + 1u) % LV_RING_SLOTS;
-    ring_write_video_slot(idx0, 1, pts, sets, pos);
-    ring_write_video_slot(idx1, 2, pts, avcc, avcc_len);
-    g_ring_tail = (g_ring_tail + 2u) % LV_RING_SLOTS;
-    g_ring_count += 2u;
-    g_sets_dirty = false;
-    g_need_headers = false;
+    gen = g_ring_gen;
+    if (expect_hdr) {
+        idx0 = g_ring_tail;
+        idx1 = (g_ring_tail + 1u) % LV_RING_SLOTS;
+        g_ring[idx0].kind = 1; g_ring[idx0].ready = false;
+        g_ring[idx1].kind = 2; g_ring[idx1].ready = false;
+    } else {
+        idx1 = g_ring_tail;
+        g_ring[idx1].kind = 2; g_ring[idx1].ready = false;
+    }
+    g_ring_tail = (g_ring_tail + need_slots) % LV_RING_SLOTS;
+    g_ring_count += need_slots;
     mutexUnlock(&g_ring_lock);
-    tx_signal_wake();
-    return true;
+
+    u32 avcc_len = 0, enc_us = 0;
+    bool is_idr = false;
+    if (expect_hdr) lv_nvenc_force_idr(enc);
+    Result grc = lv_nvenc_encode_avcc(enc, g_ring_bufs[idx1] + 20u, LV_MAX_PKT_DATA, &avcc_len, &enc_us, &is_idr);
+    *avcc_len_out = avcc_len;
+    *enc_us_out = enc_us;
+
+    if (R_FAILED(grc) || avcc_len == 0 || (!expect_hdr && (is_idr || g_sets_dirty || g_need_headers))) {
+        mutexLock(&g_ring_lock);
+        if (g_ring_gen == gen) {
+            if (expect_hdr) { g_ring[idx0].kind = 0; g_ring[idx0].ready = true; }
+            g_ring[idx1].kind = 0; g_ring[idx1].ready = true;
+        }
+        g_need_headers = true;
+        mutexUnlock(&g_ring_lock);
+        lv_nvenc_force_idr(enc);
+        tx_signal_wake();
+        return grc;
+    }
+
+    u8 *vslot = g_ring_bufs[idx1];
+    memcpy(vslot, "LV01", 4);
+    vslot[4] = 2;
+    vslot[5] = 0; vslot[6] = 0; vslot[7] = 0;
+    memcpy(vslot + 8, &avcc_len, 4);
+    memcpy(vslot + 12, &pts, 8);
+    if (expect_hdr) ring_write_video_slot(idx0, 1, pts, sets, sets_len);
+
+    mutexLock(&g_ring_lock);
+    if (g_ring_gen == gen) {
+        if (expect_hdr) {
+            g_ring[idx0].ready = true;
+            g_sets_dirty = false;
+            g_need_headers = false;
+        }
+        g_ring[idx1].kind = 2;
+        g_ring[idx1].pts = pts;
+        g_ring[idx1].len = 20u + avcc_len;
+        g_ring[idx1].ready = true;
+        *queued_out = true;
+    } else {
+        g_need_headers = true;
+        lv_nvenc_force_idr(enc);
+    }
+    mutexUnlock(&g_ring_lock);
+    if (*queued_out) tx_signal_wake();
+    return 0;
 }
 
 static bool try_capture_menu_jpeg(u8 *vbuf, size_t vbuf_cap, Result *err_out) {
@@ -695,6 +763,7 @@ typedef struct {
     Service      dmnt;
     LvGameDebug  debug;
     s8           vi_direct_state; // 0 = untried, 1 = zero-copy NvMap, -1 = CPU copy fallback
+    u64          shrink_since_tick;
     LvRemoteSlot slots[LV_REMOTE_CACHE_SLOTS];
     u64          lru_seq;
 } LvGamePipe;
@@ -764,6 +833,7 @@ static void game_pipe_close(LvGamePipe *p) {
     game_pipe_clear_cache(p);
     game_pipe_close_enc(p);
     p->vi_direct_state = 0;
+    p->shrink_since_tick = 0;
     if (serviceIsActive(&p->dmnt)) serviceClose(&p->dmnt);
     lv_game_debug_close(&p->debug);
     if (p->vic_open) {
@@ -862,22 +932,40 @@ static bool game_pipe_ensure(LvGamePipe *p, u32 w, u32 h, u32 bitrate, u32 captu
                              LvNvencInitReport *report, Result *out_rc) {
     *report = (LvNvencInitReport){.stage = "ready", .system_free = UINT64_MAX, .process_free = UINT64_MAX};
     if (!game_pipe_open_nv(p, report, out_rc)) return false;
-    if (p->enc && p->req_w == w && p->req_h == h && p->capture_bytes >= capture_bytes) {
-        if (p->cfg_bitrate != bitrate) {
-            vi_encode_drain();
-            Result rc = lv_nvenc_set_bitrate(p->enc, bitrate);
-            if (R_FAILED(rc)) {
-                report->stage = "bitrate";
-                if (out_rc) *out_rc = rc;
-                return false;
+    if (p->enc && p->cfg_w >= w && p->cfg_h >= h && p->capture_bytes >= capture_bytes) {
+        bool keep_open = (p->req_w == w && p->req_h == h);
+        if (keep_open) {
+            p->shrink_since_tick = 0;
+        } else {
+            u64 now = armGetSystemTick();
+            if (!p->shrink_since_tick) p->shrink_since_tick = now;
+            // Hold larger encoder open across brief 720p transitions/loading; shrink only after 3s stable.
+            if (armTicksToNs(now - p->shrink_since_tick) < 3000000000ULL) {
+                keep_open = true;
+            } else {
+                p->shrink_since_tick = 0;
             }
-            if (lv_h264_level(p->cfg_bitrate) != lv_h264_level(bitrate)) {
-                game_pipe_update_parameter_sets(p->enc);
-            }
-            p->cfg_bitrate = bitrate;
         }
-        return true;
+        if (keep_open) {
+            if (p->cfg_bitrate != bitrate) {
+                vi_encode_drain();
+                Result rc = lv_nvenc_set_bitrate(p->enc, bitrate);
+                if (R_FAILED(rc)) {
+                    report->stage = "bitrate";
+                    if (out_rc) *out_rc = rc;
+                    return false;
+                }
+                if (lv_h264_level(p->cfg_bitrate) != lv_h264_level(bitrate)) {
+                    game_pipe_update_parameter_sets(p->enc);
+                }
+                p->cfg_bitrate = bitrate;
+            }
+            return true;
+        }
+    } else {
+        p->shrink_since_tick = 0;
     }
+    vi_encode_drain();
     game_pipe_close_enc(p);
 
     Result rc = 0;
@@ -1521,7 +1609,6 @@ static int g_vi_enc_qtail = 0;
 static int g_vi_enc_qcount = 0;
 static LvCaptureSurface g_vi_enc_surf[2];
 static LvCapFrame g_vi_enc_frame[2];
-static u8 g_vi_enc_avcc[LV_MAX_PKT_DATA];
 
 static void vi_encode_init(void) {
     if (g_vi_enc_inited) return;
@@ -1599,25 +1686,16 @@ static void vi_encode_thread_fn(void *arg) {
             if (!g_pipe_last_tick[PipeDiagPixels]) {
                 pipe_diag(PipeDiagPixels, 0, 0, vi_luma_hash(&g_vi_gpipe), (u32)frame.frame_seq);
             }
-            if (g_sets_dirty || g_need_headers) {
-                lv_nvenc_force_idr(g_vi_gpipe.enc);
-            }
+            u64 pts = frame.pts_us ? frame.pts_us : (armTicksToNs(armGetSystemTick()) / 1000ULL);
             u32 avcc_len = 0, enc_us = 0;
-            bool is_idr = false;
-            grc = lv_nvenc_encode_avcc(g_vi_gpipe.enc, g_vi_enc_avcc, sizeof(g_vi_enc_avcc),
-                                       &avcc_len, &enc_us, &is_idr);
+            bool queued = false;
+            grc = ring_encode_avcc_zerocopy(g_vi_gpipe.enc, pts, &avcc_len, &enc_us, &queued);
             pipe_diag(PipeDiagNvenc, grc, enc_us, avcc_len, g_vi_gpipe.cfg_bitrate);
             if (R_SUCCEEDED(grc) && avcc_len > 0) {
-                u64 pts = frame.pts_us ? frame.pts_us : (armTicksToNs(armGetSystemTick()) / 1000ULL);
-                bool need_hdr = (is_idr || g_sets_dirty || g_need_headers);
-                bool queued = ring_push_avcc_atomic(pts, g_vi_enc_avcc, avcc_len, need_hdr);
-                if (!queued) {
-                    lv_nvenc_force_idr(g_vi_gpipe.enc);
-                }
                 pipe_diag(PipeDiagQueue, queued ? 0 : MAKERESULT(Module_Libnx, LibnxError_OutOfMemory),
                           0, avcc_len, (u32)frame.frame_seq);
                 if (queued) record_sent_stats(LV_CAP_SRC_GAME, enc_us);
-            } else if (armTicksToNs(armGetSystemTick() - last_err_trace) > 2000000000ULL) {
+            } else if (R_FAILED(grc) && armTicksToNs(armGetSystemTick() - last_err_trace) > 2000000000ULL) {
                 char msg[96];
                 snprintf(msg, sizeof(msg), "NVENC err=%08X", grc);
                 ring_push(4, 0, (const u8 *)msg, (u32)strlen(msg));
@@ -1768,9 +1846,6 @@ static void video_thread_fn(void *arg) {
             u32 width, height;
             vi_output_size(&cfg, &vi.frame, &width, &height);
             const u32 capture_bytes = direct_mode ? 0u : ((surface.span + 0xFFFu) & ~0xFFFu);
-            if (g_vi_gpipe.enc && (g_vi_gpipe.req_w != width || g_vi_gpipe.req_h != height || g_vi_gpipe.capture_bytes < capture_bytes)) {
-                vi_encode_drain();
-            }
             LvNvencInitReport init_report;
             bool init_ok = game_pipe_ensure(&g_vi_gpipe, width, height, cfg.bitrate_mbps, capture_bytes,
                                             &init_report, &grc);
@@ -1792,7 +1867,7 @@ static void video_thread_fn(void *arg) {
                     frame = vi.frame;
                     u32 offer_w, offer_h;
                     vi_output_size(&cfg, &frame, &offer_w, &offer_h);
-                    if (vi_process != vi.process_id || offer_w != width || offer_h != height) continue;
+                    if (vi_process != vi.process_id || offer_w > g_vi_gpipe.cfg_w || offer_h > g_vi_gpipe.cfg_h) continue;
                     capssc_close();
                     u32 src_iova = 0, src_size = 0;
                     Result imp_rc = 0, map_rc = 0;
@@ -1845,7 +1920,8 @@ static void video_thread_fn(void *arg) {
                 frame = vi.frame;
                 u32 offer_w, offer_h;
                 vi_output_size(&cfg, &frame, &offer_w, &offer_h);
-                const bool ready = vi_process == vi.process_id && offer_w == width && offer_h == height;
+                const bool ready = vi_process == vi.process_id && offer_w <= g_vi_gpipe.cfg_w &&
+                                   offer_h <= g_vi_gpipe.cfg_h && surface.span <= g_vi_gpipe.capture_bytes;
                 surface = vi_surface(&frame);
                 PipeDiagStage stage = PipeDiagRegistry;
                 u64 fence_us = 0, elapsed_us = 0;
@@ -1969,15 +2045,12 @@ static void video_thread_fn(void *arg) {
 
 encode_h264:
             ;
-            if (g_sets_dirty || g_need_headers) {
-                lv_nvenc_force_idr(g_vi_gpipe.enc);
-            }
+            u64 pts = frame.pts_us ? frame.pts_us : (armTicksToNs(now_t) / 1000ULL);
             u32 avcc_len = 0, enc_us = 0;
-            bool is_idr = false;
-            grc = lv_nvenc_encode_avcc(g_vi_gpipe.enc, scratch.avcc, sizeof(scratch.avcc),
-                                       &avcc_len, &enc_us, &is_idr);
+            bool queued = false;
+            grc = ring_encode_avcc_zerocopy(g_vi_gpipe.enc, pts, &avcc_len, &enc_us, &queued);
             pipe_diag(PipeDiagNvenc, grc, enc_us, avcc_len, g_vi_gpipe.cfg_bitrate);
-            if (R_FAILED(grc) || avcc_len == 0) {
+            if (R_FAILED(grc)) {
                 if (armTicksToNs(now_t - last_err_trace) > 2000000000ULL) {
                     char msg[96];
                     snprintf(msg, sizeof(msg), "NVENC err=%08X", grc);
@@ -1986,17 +2059,10 @@ encode_h264:
                 }
                 continue;
             }
-
-            u64 pts = frame.pts_us ? frame.pts_us : (armTicksToNs(now_t) / 1000ULL);
-            bool need_hdr = (is_idr || g_sets_dirty || g_need_headers);
-            bool queued = ring_push_avcc_atomic(pts, scratch.avcc, avcc_len, need_hdr);
-            if (!queued) {
-                lv_nvenc_force_idr(g_vi_gpipe.enc);
-            }
-            pipe_diag(PipeDiagQueue, queued ? 0 : MAKERESULT(Module_Libnx, LibnxError_OutOfMemory),
-                      0, avcc_len, (u32)frame.frame_seq);
-            if (queued) {
-                record_sent_stats(LV_CAP_SRC_GAME, enc_us);
+            if (avcc_len > 0) {
+                pipe_diag(PipeDiagQueue, queued ? 0 : MAKERESULT(Module_Libnx, LibnxError_OutOfMemory),
+                          0, avcc_len, (u32)frame.frame_seq);
+                if (queued) record_sent_stats(LV_CAP_SRC_GAME, enc_us);
             }
             continue;
         }
