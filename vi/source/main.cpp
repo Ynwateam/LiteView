@@ -69,7 +69,8 @@ namespace {
     enum ProducerOperation : u32 {
         RequestBuffer = 1, DetachBuffer = 4, QueueBuffer = 7, Disconnect = 11, SetPreallocatedBuffer = 14,
     };
-    bool log_ready = false;
+    std::atomic<bool> log_ready{false};
+    os::SdkMutex log_lock;
     constexpr u32 LogSlots = 128;
     struct LogEntry { size_t length; char bytes[256]; };
     LogEntry log_entries[LogSlots];
@@ -119,7 +120,8 @@ namespace {
 
     template <typename ...Args>
     void Log(const char *format, Args... args) {
-        if (!log_ready) return;
+        if (!log_ready.load(std::memory_order_acquire)) return;
+        std::scoped_lock lock(log_lock);
         const u32 head = log_head.load(std::memory_order_relaxed);
         if (head - log_tail.load(std::memory_order_acquire) == LogSlots) return;
         LogEntry &entry = log_entries[head % LogSlots];
@@ -191,13 +193,17 @@ namespace {
     void TrackSessionObject(const void *ptr, u64 tid, const char *role) {
         if (!ptr) return;
         std::scoped_lock lk(tracked_lock);
-        for (u32 i = 0; i < tracked_count; ++i) {
-            if (tracked_objects[i].ptr == ptr) return;
+        auto *slot = &tracked_objects[tracked_count % std::size(tracked_objects)];
+        for (auto &entry : tracked_objects) {
+            if (entry.ptr == ptr) {
+                slot = &entry;
+                break;
+            }
         }
-        auto &slot = tracked_objects[(tracked_count++) % std::size(tracked_objects)];
-        slot.ptr = ptr;
-        slot.tid = tid;
-        std::snprintf(slot.role, sizeof(slot.role), "%s", role);
+        if (slot->ptr != ptr) ++tracked_count;
+        slot->ptr = ptr;
+        slot->tid = tid;
+        std::snprintf(slot->role, sizeof(slot->role), "%s", role);
     }
 
     const TrackedObject *FindTrackedObject(const void *ptr) {
@@ -275,7 +281,7 @@ namespace {
             auto object = sf::CreateSharedObjectEmplaced<INvDriver, NvDriver>(
                 std::shared_ptr<::Service>(forward), client);
             if (client.program_id.value == 0x0100000000001000ULL) {
-                TrackSessionObject(sf::cmif::ServiceObjectHolder(object).GetServiceObjectUnsafe(),
+                TrackSessionObject(static_cast<sf::IServiceObject *>(object.Get()),
                                    client.program_id.value, "nvdrv");
             }
             R_RETURN(this->AcceptMitmImpl(server, std::move(object), forward));
@@ -296,17 +302,28 @@ namespace {
             auto object = sf::CreateSharedObjectEmplaced<Interface, Implementation>(
                 std::shared_ptr<::Service>(forward), client);
             if (client.program_id.value == 0x0100000000001000ULL) {
-                TrackSessionObject(sf::cmif::ServiceObjectHolder(object).GetServiceObjectUnsafe(),
+                TrackSessionObject(static_cast<sf::IServiceObject *>(object.Get()),
                                    client.program_id.value, role);
             }
             out.SetValue(std::move(object), sf::cmif::DomainObjectId{child.object_id});
             return;
         }
 
+        /* libnx inherits the parent's pointer-buffer size for a moved child.
+           Query the actual session so Binder auto-select uses the same buffers as qlaunch. */
+        const bool home = client.program_id.value == 0x0100000000001000ULL;
+        if (home && serviceIsActive(&child)) {
+            u16 pointer_size = 0;
+            const Result rc = cmifQueryPointerBufferSize(child.session, &pointer_size);
+            Log("wrap_pointer role=%s inherited=%u actual=%u rc=%08x\n",
+                role, child.pointer_buffer_size, pointer_size, rc.GetValue());
+            if (R_SUCCEEDED(rc)) forward->pointer_buffer_size = pointer_size;
+        }
+
         /* With low session headroom, return the original move handle. */
         os::NativeHandle server = os::InvalidNativeHandle;
         os::NativeHandle peer = os::InvalidNativeHandle;
-        if (child.pointer_buffer_size <= ViServerOptions::PointerBufferSize &&
+        if (serviceIsActive(&child) && forward->pointer_buffer_size <= ViServerOptions::PointerBufferSize &&
             R_SUCCEEDED(sf::hipc::CreateSession(&server, &peer))) {
             auto object = sf::CreateSharedObjectEmplaced<Interface, Implementation>(
                 std::shared_ptr<::Service>(forward), client);
@@ -320,7 +337,7 @@ namespace {
                     TrackSessionObject(tracked_ptr, client.program_id.value, role);
                     Log("wrap_child tid=%016llx role=%s child_ptr=%u obj=%p\n",
                         static_cast<unsigned long long>(client.program_id.value), role,
-                        child.pointer_buffer_size, tracked_ptr);
+                        forward->pointer_buffer_size, tracked_ptr);
                 }
                 sf::impl::g_liteview_child_handle = peer;
                 return;
@@ -329,7 +346,7 @@ namespace {
             os::CloseNativeHandle(server);
             Log("child_passthrough result=%08x\n", rc.GetValue());
         } else {
-            Log("child_passthrough no_session ptr=%u\n", child.pointer_buffer_size);
+            Log("child_passthrough no_session ptr=%u\n", forward->pointer_buffer_size);
         }
         sf::impl::g_liteview_child_handle = child.session;
         *forward = {};
@@ -593,7 +610,7 @@ namespace {
             auto object = sf::CreateSharedObjectEmplaced<IBinder, Binder>(
                 std::shared_ptr<::Service>(forward), client);
             if (client.program_id.value == 0x0100000000001000ULL) {
-                TrackSessionObject(sf::cmif::ServiceObjectHolder(object).GetServiceObjectUnsafe(),
+                TrackSessionObject(static_cast<sf::IServiceObject *>(object.Get()),
                                    client.program_id.value, "dispdrv");
             }
             R_RETURN(this->AcceptMitmImpl(server, std::move(object), forward));
@@ -601,7 +618,7 @@ namespace {
         auto object = sf::CreateSharedObjectEmplaced<IRoot, Root>(
             std::shared_ptr<::Service>(forward), client);
         if (client.program_id.value == 0x0100000000001000ULL) {
-            TrackSessionObject(sf::cmif::ServiceObjectHolder(object).GetServiceObjectUnsafe(),
+            TrackSessionObject(static_cast<sf::IServiceObject *>(object.Get()),
                                client.program_id.value, "vi_root");
         }
         R_RETURN(this->AcceptMitmImpl(server, std::move(object), forward));
@@ -670,13 +687,7 @@ extern "C" void lv_on_session_event(u32 kind, const void *srv_obj, u32 a, u32 b,
         }
     }
 
-    if (kind == 2 || kind == 5) {
-        ams::liteview::Log("sess_err kind=%u tid=%016llx role=%s obj=%p a=%u b=%08x c=%08x d=%08x\n",
-                           kind, static_cast<unsigned long long>(tid), role, srv_obj, a, b, c, d);
-        return;
-    }
-
-    if (tid == 0 && kind != 1) return;
+    if (tid != 0x0100000000001000ULL) return;
 
     for (u32 i = 0; i < count; ++i) {
         if (seen[i].kind == kind && seen[i].obj == srv_obj && seen[i].a == a && seen[i].b == b) return;

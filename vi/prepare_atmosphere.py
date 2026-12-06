@@ -72,6 +72,38 @@ if "lv_on_forward" not in text:
             }""")
     sessions.write_text(text)
 
+if "lv_on_session_event" not in text:
+    entry = "    Result ServerSessionManager::ProcessRequest(ServerSession *session, const cmif::PointerAndSize &message) {"
+    dispatch = "                R_RETURN(this->DispatchManagerRequest(session, in_message, out_message));"
+    failure = "                        /* All other results indicate something went very wrong. */"
+    assert text.count(entry) == text.count(dispatch) == text.count(failure) == 1
+    text = text.replace(entry,
+        '    extern "C" __attribute__((weak)) void lv_on_session_event(u32, const void *, u32, u32, u32, u32);\n' + entry)
+    text = text.replace(dispatch, """                {
+                    if (lv_on_session_event) {
+                        const auto request = hipcParseRequest(in_message.GetPointer());
+                        const auto *header = reinterpret_cast<const CmifInHeader *>(
+                            cmifGetAlignedDataStart(request.data.data_words, in_message.GetPointer()));
+                        const uintptr_t end = in_message.GetAddress() + in_message.GetSize();
+                        const uintptr_t address = reinterpret_cast<uintptr_t>(header);
+                        if (address <= end && end - address >= sizeof(*header) && header->magic == CMIF_IN_HEADER_MAGIC) {
+                            lv_on_session_event(1, session->m_srv_obj_holder.GetServiceObjectUnsafe(),
+                                                header->command_id, cmif_command_type, 0, 0);
+                        }
+                    }
+                    R_RETURN(this->DispatchManagerRequest(session, in_message, out_message));
+                }""")
+    request_type = "        switch (GetCmifCommandType(message)) {"
+    assert text.count(request_type) == 1
+    text = text.replace(request_type, """        const auto request_type = GetCmifCommandType(message);
+        switch (request_type) {""")
+    text = text.replace(failure, """                        if (lv_on_session_event) {
+                            lv_on_session_event(2, session->m_srv_obj_holder.GetServiceObjectUnsafe(),
+                                                request_type, 0, 0, 0);
+                        }
+""" + failure)
+    sessions.write_text(text)
+
 # The observer consumes neither the software JPEG decoder nor its SDK headers.
 # Also disable GCC precompiled headers (~491 MB) so libstratosphere builds on low-disk hosts.
 library_make = root / "libraries/libstratosphere/libstratosphere.mk"

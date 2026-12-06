@@ -722,19 +722,21 @@ static Result ring_encode_avcc_zerocopy(LvNvenc *enc, u64 pts, u32 *avcc_len_out
     return 0;
 }
 
+static Result capssc_open(void) {
+    if (g_capssc_inited) return 0;
+    Result rc = smInitialize();
+    if (R_FAILED(rc)) return rc;
+    rc = capsscInitialize();
+    smExit();
+    g_capssc_inited = R_SUCCEEDED(rc);
+    return rc;
+}
+
 static bool try_capture_menu_jpeg(u8 *vbuf, size_t vbuf_cap, Result *err_out) {
-    if (!g_capssc_inited) {
-        if (R_FAILED(smInitialize())) {
-            if (err_out) *err_out = MAKERESULT(Module_Libnx, LibnxError_InitFail_SM);
-            return false;
-        }
-        Result irc = capsscInitialize();
-        smExit();
-        if (R_FAILED(irc)) {
-            if (err_out) *err_out = irc;
-            return false;
-        }
-        g_capssc_inited = true;
+    Result rc = capssc_open();
+    if (R_FAILED(rc)) {
+        if (err_out) *err_out = rc;
+        return false;
     }
     u64 jsz = 0;
     Result jrc = capsscCaptureJpegScreenShot(&jsz, vbuf, vbuf_cap, ViLayerStack_Default, 100000000ULL);
@@ -1530,7 +1532,7 @@ static Result vi_convert_pixels(LvGamePipe *pipe, const LvCaptureSurface *surfac
     Result rc = 0;
     if (!pipe->capture_iova[slot]) {
         rc = nvMapCreate(&pipe->capture_map[slot], pipe->capture_memory[slot], pipe->capture_bytes, 0x10000u,
-                         NvKind_Generic_16BX2, true);
+                         surface->pitch_linear ? NvKind_Pitch : NvKind_Generic_16BX2, true);
         if (R_FAILED(rc)) return rc;
         nvioctl_command_buffer_map src = {.handle = nvMapGetHandle(&pipe->capture_map[slot])};
         rc = nvioctlChannel_MapCommandBuffer(pipe->vic.channel, &src, 1, false);
@@ -1543,7 +1545,7 @@ static Result vi_convert_pixels(LvGamePipe *pipe, const LvCaptureSurface *surfac
         } else {
             *stage = PipeDiagVic;
             LvVicOverlay ovl_cfg = {0};
-            const bool has_ovl = vi_overlay_build_vic(pipe, &ovl_cfg);
+            const bool has_ovl = !surface->pitch_linear && vi_overlay_build_vic(pipe, &ovl_cfg);
             NvFence done = {0};
             rc = lv_vic_submit_rgba_to_nv12_bl_ovl(&pipe->vic, surface, pipe->capture_iova[slot], pipe->cfg_w, pipe->cfg_h,
                                                   pipe->enc_pitch, pipe->enc_in_iova, pipe->enc_uv_off,
@@ -1965,6 +1967,62 @@ static void vi_encode_thread_fn(void *arg) {
     }
 }
 
+enum { LV_MENU_WIDTH = 1280, LV_MENU_HEIGHT = 720, LV_MENU_RGBA_BYTES = LV_MENU_WIDTH * LV_MENU_HEIGHT * 4 };
+
+static Result read_menu_rgba(void *dst) {
+    Result rc = capssc_open();
+    if (R_FAILED(rc)) return rc;
+    u64 size = 0, width = 0, height = 0;
+    rc = capsscOpenRawScreenShotReadStream(&size, &width, &height, ViLayerStack_Default, 50000000);
+    if (R_FAILED(rc)) return rc;
+    if (size != LV_MENU_RGBA_BYTES || width != LV_MENU_WIDTH || height != LV_MENU_HEIGHT) {
+        rc = MAKERESULT(Module_Libnx, LibnxError_BadInput);
+    } else if (dst) {
+        u64 read = 0;
+        rc = capsscReadRawScreenShotReadStream(&read, dst, size, 0);
+        if (R_SUCCEEDED(rc) && read != size) rc = MAKERESULT(Module_Libnx, LibnxError_IoError);
+    }
+    const Result close_rc = capsscCloseRawScreenShotReadStream();
+    return R_FAILED(rc) ? rc : close_rc;
+}
+
+static Result stream_menu_rgba(const LvCapConfig *cfg, bool *active) {
+    LvGamePipe *pipe = &g_vi_gpipe;
+    Result rc = 0;
+    if (!*active) {
+        /* Check that the compositor exposes RAW before allocating encoder memory. */
+        rc = read_menu_rgba(NULL);
+        if (R_FAILED(rc)) return rc;
+        *active = true;
+    }
+
+    const LvCapFrame frame = {.width = LV_MENU_WIDTH, .height = LV_MENU_HEIGHT};
+    u32 width, height;
+    vi_output_size(cfg, &frame, &width, &height);
+    LvNvencInitReport report;
+    if (!game_pipe_ensure(pipe, width, height, cfg->bitrate_mbps, LV_MENU_RGBA_BYTES, &report, &rc)) {
+        pipe_init_record(&report, rc);
+        return rc;
+    }
+
+    rc = read_menu_rgba(pipe->capture_memory[0]);
+    if (R_FAILED(rc)) return rc;
+    const u64 pts = armTicksToNs(armGetSystemTick()) / 1000ULL;
+    const LvCaptureSurface surface = {
+        .width = LV_MENU_WIDTH, .height = LV_MENU_HEIGHT, .pitch = LV_MENU_WIDTH * 4u,
+        .span = LV_MENU_RGBA_BYTES, .pitch_linear = true,
+    };
+    PipeDiagStage stage;
+    rc = vi_convert_pixels(pipe, &surface, PIXEL_FORMAT_RGBA_8888, 0, &stage);
+    if (R_FAILED(rc)) return rc;
+
+    u32 bytes = 0, enc_us = 0;
+    bool queued = false;
+    rc = ring_encode_avcc_zerocopy(pipe->enc, pts, &bytes, &enc_us, &queued);
+    if (queued) record_sent_stats(LV_CAP_SRC_MENU, enc_us);
+    return rc;
+}
+
 static void ipc_record(const char *stage, Result rc);
 
 static void video_thread_fn(void *arg) {
@@ -1990,6 +2048,8 @@ static void video_thread_fn(void *arg) {
     u64 next_salty_tick = 0;
     u64 vi_process = 0;
     u64 vi_last_copy = 0;
+    u64 next_menu_raw_attempt = 0;
+    bool menu_raw_active = false;
     bool has_last_slot = false;
     int last_slot = 0;
     LvCaptureSurface last_surface = {0};
@@ -2006,6 +2066,8 @@ static void video_thread_fn(void *arg) {
             vi_encode_drain();
             game_pipe_close(&g_vi_gpipe);
             capssc_close();
+            menu_raw_active = false;
+            next_menu_raw_attempt = 0;
             mutexLock(&g_state_lock);
             g_source = LV_CAP_SRC_OFF;
             g_fps_x10 = 0;
@@ -2048,7 +2110,9 @@ static void video_thread_fn(void *arg) {
         Result grc = 0;
         const u64 vi_timeout_ns = (vi.frame.reserved & LV_FRAME_FLAG_APPLET) ? 3000000000ULL : 500000000ULL;
         if (vi_tick && armTicksToNs(now_t - vi_tick) < vi_timeout_ns) {
-            if (vi_process != vi.process_id) {
+            if (menu_raw_active || vi_process != vi.process_id) {
+                menu_raw_active = false;
+                next_menu_raw_attempt = 0;
                 vi_encode_drain();
                 game_pipe_close(&g_vi_gpipe);
                 next_init_tick = 0;
@@ -2244,6 +2308,12 @@ static void video_thread_fn(void *arg) {
                             armTicksToNs(now_t - game_tick) < 500000000ULL);
 
         if (game_active && now_t >= next_init_tick) {
+            if (menu_raw_active) {
+                game_pipe_close(&g_vi_gpipe);
+                capssc_close();
+                menu_raw_active = false;
+                next_menu_raw_attempt = 0;
+            }
             if (frame.frame_seq == last_enc_seq && frame.pts_us == last_enc_pts && next_init_tick == 0) {
                 svcSleepThread(1000000ULL);
                 continue;
@@ -2353,12 +2423,30 @@ encode_h264:
             continue;
         }
 
-        if (g_vi_gpipe.nv_inited || g_vi_gpipe.vic_open || g_vi_gpipe.enc) {
+        if (!menu_raw_active && (g_vi_gpipe.nv_inited || g_vi_gpipe.vic_open || g_vi_gpipe.enc)) {
             vi_encode_drain();
             game_pipe_close(&g_vi_gpipe);
             g_need_headers = true;
             g_sps_len = 0;
             g_pps_len = 0;
+        }
+
+        if (now_t >= next_menu_raw_attempt) {
+            const bool was_active = menu_raw_active;
+            const Result raw_rc = stream_menu_rgba(&cfg, &menu_raw_active);
+            if (R_SUCCEEDED(raw_rc)) {
+                if (!was_active) ipc_record("menu_raw_h264", 0);
+                const u64 elapsed = armTicksToNs(armGetSystemTick() - now_t);
+                if (elapsed < 16666667ULL) svcSleepThread(16666667ULL - elapsed);
+                continue;
+            }
+            ipc_record("menu_raw_h264", raw_rc);
+            if (menu_raw_active) {
+                game_pipe_close(&g_vi_gpipe);
+                menu_raw_active = false;
+            }
+            capssc_close();
+            next_menu_raw_attempt = now_t + armNsToTicks(5000000000ULL);
         }
 
 capture_jpeg:
@@ -2392,28 +2480,66 @@ static bool send_trace(const char *msg) {
     return ring_push(4, 0, (const u8 *)msg, (u32)strlen(msg));
 }
 
+static bool audio_stream_enabled(void) {
+    UsbState state;
+    return stream_enabled() && R_SUCCEEDED(usbDsGetState(&state)) && state == UsbState_Configured;
+}
+
+static bool audio_menu_active(void) {
+    mutexLock(&g_state_lock);
+    const bool menu = g_source == LV_CAP_SRC_MENU;
+    const u64 legacy_tick = g_last_game_tick;
+    mutexUnlock(&g_state_lock);
+    if (!menu) return false;
+
+    const u64 now = armGetSystemTick();
+    mutexLock(&g_vi_lock);
+    const bool vi_game = g_vi.tick && !(g_vi.latest.frame.reserved & LV_FRAME_FLAG_APPLET) &&
+                         armTicksToNs(now - g_vi.tick) < 250000000ULL;
+    mutexUnlock(&g_vi_lock);
+    return !vi_game && (!legacy_tick || armTicksToNs(now - legacy_tick) >= 250000000ULL);
+}
+
+static Result audio_home_aruid(u64 *aruid) {
+    const u64 qlaunch_id = 0x0100000000001000ULL;
+    Result rc = pmdmntInitialize();
+    if (R_FAILED(rc)) return rc;
+    rc = pmdmntGetProcessId(aruid, qlaunch_id);
+    pmdmntExit();
+    if (R_SUCCEEDED(rc) && !*aruid) return MAKERESULT(Module_Libnx, LibnxError_NotFound);
+    return rc;
+}
+
 static void audio_thread_fn(void *arg) {
     (void)arg;
     alignas(0x1000) static u8 rec_pcm[4][0x1000];
     FinalOutputRecorderBuffer rec_bufs[4];
     AudrecRecorder rec;
     Event rec_evt;
+    u64 audio_frames = 0;
 
     while (g_running) {
-        UsbState st = UsbState_Detached;
-        if (R_FAILED(usbDsGetState(&st)) || st != UsbState_Configured) {
+        if (!audio_stream_enabled()) {
             svcSleepThread(50000000ULL);
             continue;
         }
 
+        const bool menu = audio_menu_active();
         bool opened = false;
-        Result open_rc = 0;
-        if (R_SUCCEEDED(smInitialize())) {
-            open_rc = audrecInitialize();
+        u64 aruid = 0;
+        Result open_rc = smInitialize();
+        if (R_SUCCEEDED(open_rc)) {
+            if (menu) open_rc = audio_home_aruid(&aruid);
+            if (R_SUCCEEDED(open_rc)) open_rc = audrecInitialize();
             if (R_SUCCEEDED(open_rc)) {
                 FinalOutputRecorderParameter par = { .sample_rate = 48000, .channel_count = 2 };
                 FinalOutputRecorderParameterInternal pout = {0};
-                open_rc = audrecOpenFinalOutputRecorder(&rec, &par, 0, &pout);
+                open_rc = audrecOpenFinalOutputRecorder(&rec, &par, aruid, &pout);
+                if (R_SUCCEEDED(open_rc) && (pout.sample_rate != 48000 || pout.channel_count != 2 ||
+                                             pout.sample_format != PcmFormat_Int16)) {
+                    audrecRecorderClose(&rec);
+                    open_rc = MAKERESULT(Module_Libnx, LibnxError_BadInput);
+                }
                 if (R_SUCCEEDED(open_rc)) {
                     open_rc = audrecRecorderRegisterBufferEvent(&rec, &rec_evt);
                     if (R_SUCCEEDED(open_rc)) {
@@ -2435,9 +2561,10 @@ static void audio_thread_fn(void *arg) {
                         if (ok) open_rc = audrecRecorderStart(&rec);
                         if (ok && R_SUCCEEDED(open_rc)) {
                             opened = true;
-                            snprintf(g_probe_msg, sizeof(g_probe_msg), "AUDREC OK sr=%u ch=%u fmt=%u",
-                                     pout.sample_rate, pout.channel_count, pout.sample_format);
                             mutexLock(&g_tx_lock);
+                            snprintf(g_probe_msg, sizeof(g_probe_msg), "AUDREC %s aruid=%llu sr=%u ch=%u fmt=%u",
+                                     menu ? "HOME" : "GAME", (unsigned long long)aruid,
+                                     pout.sample_rate, pout.channel_count, pout.sample_format);
                             g_probe_pending = true;
                             mutexUnlock(&g_tx_lock);
                             tx_signal_wake();
@@ -2458,7 +2585,7 @@ static void audio_thread_fn(void *arg) {
             static bool logged_audrec_err = false;
             static Result last_audrec_err = 0;
             if (!logged_audrec_err || open_rc != last_audrec_err) {
-                ipc_record("audrec_open", open_rc);
+                ipc_record(menu ? "audrec_home_open" : "audrec_game_open", open_rc);
                 logged_audrec_err = true;
                 last_audrec_err = open_rc;
             }
@@ -2469,16 +2596,13 @@ static void audio_thread_fn(void *arg) {
             continue;
         }
         {
-            static bool logged_audrec_ok = false;
-            if (!logged_audrec_ok) {
-                ipc_record("audrec_open", 0);
-                logged_audrec_ok = true;
-            }
+            ipc_record(menu ? "audrec_home_open" : "audrec_game_open", 0);
         }
 
-        u64 chunks_sent = 0;
-        while (g_running) {
+        bool heard_home = false;
+        while (g_running && audio_stream_enabled() && audio_menu_active() == menu) {
             Result wrc = eventWait(&rec_evt, 100000000ULL);
+            if (audio_menu_active() != menu || !audio_stream_enabled()) break;
             if (R_SUCCEEDED(wrc)) eventClear(&rec_evt);
             u64 tags[4] = {0};
             u64 count = 4, released_ts = 0;
@@ -2489,12 +2613,19 @@ static void audio_thread_fn(void *arg) {
                 u64 idx = tags[k] - 1;
                 if (idx >= 4) continue;
                 armDCacheFlush(rec_pcm[idx], 0x1000);
-                UsbState ust = UsbState_Detached;
-                if (stream_enabled() && R_SUCCEEDED(usbDsGetState(&ust)) && ust == UsbState_Configured) {
-                    u64 pts = (chunks_sent * 1024ULL * 1000000ULL) / 48000ULL;
-                    ring_push(3, pts, rec_pcm[idx], 0x1000);
+                const u64 pts = audio_frames * 1000000ULL / 48000ULL;
+                ring_push(3, pts, rec_pcm[idx], sizeof(rec_pcm[idx]));
+                audio_frames += sizeof(rec_pcm[idx]) / (2u * sizeof(s16));
+
+                if (menu && !heard_home) {
+                    const s16 *pcm = (const s16 *)rec_pcm[idx];
+                    for (size_t sample = 0; sample < sizeof(rec_pcm[idx]) / sizeof(*pcm); ++sample) {
+                        if (pcm[sample] == 0) continue;
+                        heard_home = true;
+                        ipc_record("audrec_home_pcm", 0);
+                        break;
+                    }
                 }
-                chunks_sent++;
                 memset(rec_pcm[idx], 0, 0x1000);
                 armDCacheFlush(rec_pcm[idx], 0x1000);
                 memset(&rec_bufs[idx], 0, sizeof(rec_bufs[idx]));
@@ -2508,7 +2639,9 @@ static void audio_thread_fn(void *arg) {
         eventClose(&rec_evt);
         audrecRecorderClose(&rec);
         audrecExit();
-        svcSleepThread(200000000ULL);
+        mutexLock(&g_aring_lock);
+        g_aring_head = g_aring_tail = g_aring_count = 0;
+        mutexUnlock(&g_aring_lock);
     }
 }
 
