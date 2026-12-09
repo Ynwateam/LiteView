@@ -1,5 +1,9 @@
 # LiteView
 
+[![Latest release](https://img.shields.io/github/v/release/Ynwateam/LiteView)](https://github.com/Ynwateam/LiteView/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/Ynwateam/LiteView/total)](https://github.com/Ynwateam/LiteView/releases)
+[![macOS 13+ Apple Silicon](https://img.shields.io/badge/macOS-13.0%2B%20Apple%20Silicon-blue)](https://github.com/Ynwateam/LiteView/releases/latest)
+
 [English](README.md) | **Русский**
 
 Низколатентный USB-стриминг экрана и звука с **Nintendo Switch / Switch Lite** (Atmosphère) на **Mac** (Apple Silicon) с аппаратным кодированием **NVENC H.264**, аппаратным декодированием **VideoToolbox**, апскейлом **MetalFX + SMAA + RCAS**, **FrameGen 2×** и передачей геймпадов (включая гироскоп и вибрацию), клавиатуры и мыши обратно на Switch.
@@ -10,14 +14,14 @@
 
 Скачайте два файла со страницы **[Releases](https://github.com/Ynwateam/LiteView/releases)**:
 
-### 1. Mac — `LiteView-v1.1.0-macOS-arm64.dmg`
+### 1. Mac — `LiteView-v1.2.0-macOS-arm64.dmg`
 1. Откройте `.dmg` и перетащите **`LiteView.app`** в папку **«Программы» (`Applications`)**.
 2. При первом запуске, если macOS заблокирует неподписанное приложение, выполните в Терминале:
    ```bash
    xattr -cr /Applications/LiteView.app
    ```
 
-### 2. Nintendo Switch — `LiteView-v1.1.0-Switch-SD.zip`
+### 2. Nintendo Switch — `LiteView-v1.2.0-Switch-SD.zip`
 Распакуйте архив и перенесите файлы на SD-карту одним из двух способов:
 
 - **На Mac через Hekate (`USB Tools → SD Card`) или картридер (проще всего):**
@@ -56,16 +60,17 @@
   - Аппаратный декодер **VideoToolbox** + 16-битный конвейер **Metal**: `MetalFX Spatial`, `SMAA`, `RCAS`, профиль `OLED`.
   - **FrameGen 2×** (шейдерный оптический поток **Veyra Edge-Aegis** с защитой UI и краёв, асинхронно на GPU Apple Silicon).
   - На нативном входе `1920×1080` в режиме **Ultra M4** темпоральный TAA автоматически обходится (`1080p 1:1 + RCAS`) для максимальной чёткости.
-  - Автопереключение с Демо на Switch при подключении кабеля.
+  - Встроенные **PNG-скриншоты (`⌘S`)** и **запись MP4 (`⌘R`)** со звуком 48 кГц AAC (в `~/Pictures/LiteView` и `~/Movies/LiteView`).
+  - Проверка обновлений **«Проверить обновления…»** прямо из меню приложения и автопереключение с Демо на Switch по USB.
 - **Управление с Mac на Switch**
-  - Поддержка геймпадов (включая **гироскоп/акселерометр** и **вибрацию** через CoreHaptics / контроллер).
+  - Поддержка геймпадов (включая **гироскоп/акселерометр**, **вибрацию** через CoreHaptics и настройку **мёртвой зоны стиков 5–30%**).
   - Эмуляция геймпада клавиатурой и мышью: до **3 клавиш / кнопок мыши / прокрутки колеса** на одно действие, пресеты (`ПК и мышь`, `Классика`), настройка чувствительности и инверсии оси Y мыши.
 
 ---
 
 ## Требования
 
-- **Mac:** Apple Silicon (`arm64`), **macOS 26.0+**.
+- **Mac:** Apple Silicon (`arm64`), **macOS 13.0+**.
 - **Switch / Switch Lite:** прошивка **Atmosphère** (проверено на HOS 20.5).
 
 ---
@@ -80,7 +85,10 @@
 | Режим **Оригинал** / **Ultra M4** | `1` / `2` |
 | Профиль **OLED Цвета** | `3` |
 | Сглаживание **SMAA** | `4` |
+| Генерация кадров **FrameGen 2×** | `5` |
 | Показать/скрыть **HUD (FPS и битрейт)** | `0` |
+| Сохранить **PNG-скриншот** | `⌘S` |
+| **Запись MP4** (видео + звук) | `⌘R` |
 | Выключить/включить **звук** | `⌘M` или иконка динамика в панели |
 | Нажать **Home** на Switch | `⌘⇧H` или кнопка **Домой** |
 | Полный экран | `⌃⌘F` |
@@ -132,9 +140,9 @@ DEVKITPRO=/opt/devkitpro make -C /path/to/Atmosphere-1.11.2/stratosphere/litevie
 ### Сборка релизного `.dmg` и `Switch-SD.zip`
 ```bash
 chmod +x tools/package_release.sh
-./tools/package_release.sh v1.1.0
+./tools/package_release.sh v1.2.0
 ```
-Готовые артефакты (`LiteView-v1.1.0-macOS-arm64.dmg`, `LiteView-v1.1.0-Switch-SD.zip`, `SHA256SUMS.txt`) появятся в папке `dist/`.
+Готовые артефакты (`LiteView-v1.2.0-macOS-arm64.dmg`, `LiteView-v1.2.0-Switch-SD.zip`, `SHA256SUMS.txt`) появятся в папке `dist/`.
 
 ### Локальные тесты на Mac
 ```bash

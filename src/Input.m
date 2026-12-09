@@ -79,8 +79,9 @@ static BOOL mouseStick(MouseMotion *motion, double now, double sensitivity, int1
 
 static LVPadState readGamepad(GCExtendedGamepad *pad, LVBindings *bindings) {
     LVPadState state = {.buttons = [bindings gamepadButtons:LVPressedGamepadButtons(pad)]};
-    scaleStick(pad.leftThumbstick.xAxis.value, pad.leftThumbstick.yAxis.value, 0.12, &state.lx, &state.ly);
-    scaleStick(pad.rightThumbstick.xAxis.value, pad.rightThumbstick.yAxis.value, 0.12, &state.rx, &state.ry);
+    const double dz = bindings ? (MIN(MAX(bindings.gamepadDeadzonePercent, 5), 30) / 100.0) : 0.15;
+    scaleStick(pad.leftThumbstick.xAxis.value, pad.leftThumbstick.yAxis.value, dz, &state.lx, &state.ly);
+    scaleStick(pad.rightThumbstick.xAxis.value, pad.rightThumbstick.yAxis.value, dz, &state.rx, &state.ry);
     return state;
 }
 

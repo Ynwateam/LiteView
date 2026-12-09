@@ -9,6 +9,7 @@
 #import "Input.h"
 #import "Screen.h"
 #import "L10n.h"
+#import "Recorder.h"
 #import "Stream.h"
 #import <stdatomic.h>
 
@@ -210,6 +211,8 @@ enum {
     NSButton *_controlsButton;
     NSButton *_captureButton;
     NSButton *_muteButton;
+    NSButton *_screenshotButton;
+    NSButton *_recordButton;
     NSButton *_oledButton;
     NSButton *_smaaButton;
     NSButton *_fgButton;
@@ -225,6 +228,7 @@ enum {
     NSMenuItem *_fgMenuItem;
     NSMenuItem *_hudMenuItem;
     NSMenuItem *_muteMenuItem;
+    NSMenuItem *_recordMenuItem;
     NSMenuItem *_gamepadStatusItem;
     NSMenu *_controllerHapticsMenu;
 
@@ -245,6 +249,7 @@ enum {
     NSTimer *_movieTimer;
     NSUInteger _movieSeq;
     CMTime _movieTime;
+    LVRecorder *_recorder;
     dispatch_queue_t _reader;
     BOOL _usingUSB;
     BOOL _manualNonUSB;
@@ -592,6 +597,10 @@ enum {
     NSMenu *bar = [NSMenu new];
     NSMenuItem *appItem = [NSMenuItem new]; [bar addItem:appItem];
     NSMenu *appMenu = [NSMenu new]; appItem.submenu = appMenu;
+    NSMenuItem *updateItem = [appMenu addItemWithTitle:LVL(@"Check for Updates…", @"Проверить обновления…")
+                                                action:@selector(checkForUpdates:) keyEquivalent:@""];
+    updateItem.target = self;
+    [appMenu addItem:[NSMenuItem separatorItem]];
     [appMenu addItemWithTitle:LVL(@"Quit LiteView", @"Завершить LiteView") action:@selector(terminate:) keyEquivalent:@"q"];
 
     NSMenuItem *sourceItem = [[NSMenuItem alloc] initWithTitle:LVL(@"Source", @"Источник") action:nil keyEquivalent:@""];
@@ -622,6 +631,7 @@ enum {
     _gamepadsItem.target = self;
     _gamepadsItem.state = NSControlStateValueOn;
     _input = [LVInput new];
+    _recorder = [LVRecorder new];
     NSUserDefaults *inputPrefs = NSUserDefaults.standardUserDefaults;
     [inputPrefs registerDefaults:@{@"ControllerMotion": @YES, @"ControllerRumble": @YES}];
     _input.motionEnabled = [inputPrefs boolForKey:@"ControllerMotion"];
@@ -706,6 +716,12 @@ enum {
     _hudMenuItem.target = self;
     _muteMenuItem = [view addItemWithTitle:LVL(@"Mute Audio", @"Выключить звук") action:@selector(toggleMute:) keyEquivalent:@"m"];
     _muteMenuItem.target = self;
+    [view addItem:[NSMenuItem separatorItem]];
+    NSMenuItem *shotItem = [view addItemWithTitle:LVL(@"Save Screenshot", @"Сохранить скриншот") action:@selector(takeScreenshot:) keyEquivalent:@"s"];
+    shotItem.target = self;
+    _recordMenuItem = [view addItemWithTitle:LVL(@"Record MP4", @"Запись MP4") action:@selector(toggleRecording:) keyEquivalent:@"r"];
+    _recordMenuItem.target = self;
+    [view addItem:[NSMenuItem separatorItem]];
     NSMenuItem *fs = [view addItemWithTitle:LVL(@"Fullscreen", @"Полный экран") action:@selector(toggleFullScreen:) keyEquivalent:@"f"];
     fs.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagControl;
     NSApp.mainMenu = bar;
@@ -767,6 +783,17 @@ enum {
     [_muteButton setButtonType:NSButtonTypePushOnPushOff];
     _muteButton.bezelStyle = NSBezelStyleRounded;
 
+    _screenshotButton = [NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:@"camera.fill" accessibilityDescription:LVL(@"Screenshot", @"Скриншот")]
+                                           target:self action:@selector(takeScreenshot:)];
+    _screenshotButton.bezelStyle = NSBezelStyleRounded;
+    _screenshotButton.toolTip = LVL(@"Save PNG screenshot to ~/Pictures/LiteView (⌘S)", @"Сохранить PNG-скриншот в ~/Pictures/LiteView (⌘S)");
+
+    _recordButton = [NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:@"record.circle" accessibilityDescription:LVL(@"Record MP4", @"Запись MP4")]
+                                       target:self action:@selector(toggleRecording:)];
+    [_recordButton setButtonType:NSButtonTypePushOnPushOff];
+    _recordButton.bezelStyle = NSBezelStyleRounded;
+    _recordButton.toolTip = LVL(@"Record MP4 to ~/Movies/LiteView (⌘R)", @"Записать MP4 в ~/Movies/LiteView (⌘R)");
+
     NSArray *segLabels = @[LVL(@"1 Original", @"1 Оригинал"), @"2 Ultra M4"];
     _modes = [NSSegmentedControl segmentedControlWithLabels:segLabels
                                                trackingMode:NSSegmentSwitchTrackingSelectOne
@@ -792,7 +819,7 @@ enum {
 
     NSStackView *controls = [NSStackView stackViewWithViews:@[
         _demoButton, _usbButton, file, _homeButton, _controlsButton, _captureButton, _muteButton,
-        _modes, _oledButton, _smaaButton, _fgButton, _hudButton
+        _screenshotButton, _recordButton, _modes, _oledButton, _smaaButton, _fgButton, _hudButton
     ]];
     _controls = controls;
     controls.spacing = 6;
@@ -1155,6 +1182,9 @@ enum {
 - (void)applicationDidResignActive:(NSNotification *)note { [self pauseInput]; }
 - (void)applicationWillTerminate:(NSNotification *)note {
     [self pauseInput];
+    if (_recorder.isRecording) {
+        [_recorder stopRecordingWithCompletion:nil];
+    }
     if (_streamActivity) {
         [NSProcessInfo.processInfo endActivity:_streamActivity];
         _streamActivity = nil;
@@ -1204,6 +1234,115 @@ enum {
     [self showHUDTitle:(muted ? LVL(@"Audio Muted", @"Звук выключен") : LVL(@"Audio Unmuted", @"Звук включён"))
               subtitle:(muted ? LVL(@"Stream continues muted", @"Поток продолжается без звука") : LVL(@"48 kHz playback", @"Воспроизведение 48 кГц"))
                 symbol:(muted ? @"speaker.slash.fill" : @"speaker.wave.2.fill")];
+}
+
+- (void)updateRecordUI {
+    BOOL rec = _recorder.isRecording;
+    _recordButton.state = rec ? NSControlStateValueOn : NSControlStateValueOff;
+    if (@available(macOS 10.14, *)) {
+        _recordButton.bezelColor = rec ? [NSColor systemRedColor] : nil;
+    }
+    _recordMenuItem.state = rec ? NSControlStateValueOn : NSControlStateValueOff;
+    _recordMenuItem.title = rec ? LVL(@"Stop Recording", @"Остановить запись") : LVL(@"Record MP4", @"Запись MP4");
+}
+
+- (void)takeScreenshot:(id)sender {
+    (void)sender;
+    NSError *err = nil;
+    NSURL *url = [_recorder saveScreenshotError:&err];
+    if (url) {
+        [self showHUDTitle:LVL(@"Screenshot Saved", @"Скриншот сохранён")
+                  subtitle:url.lastPathComponent
+                    symbol:@"camera.fill"];
+    } else {
+        [self showHUDTitle:LVL(@"Screenshot Failed", @"Ошибка скриншота")
+                  subtitle:(err.localizedDescription ?: @"")
+                    symbol:@"exclamationmark.triangle.fill"];
+    }
+}
+
+- (void)toggleRecording:(id)sender {
+    (void)sender;
+    if (_recorder.isRecording) {
+        [_recorder stopRecordingWithCompletion:^(NSURL *url, NSError *err) {
+            [self updateRecordUI];
+            if (url) {
+                [self showHUDTitle:LVL(@"Recording Saved", @"Запись сохранена")
+                          subtitle:url.lastPathComponent
+                            symbol:@"checkmark.circle.fill"];
+            } else {
+                [self showHUDTitle:LVL(@"Recording Failed", @"Ошибка записи")
+                          subtitle:(err.localizedDescription ?: @"")
+                            symbol:@"exclamationmark.triangle.fill"];
+            }
+        }];
+        [self updateRecordUI];
+        return;
+    }
+
+    NSURL *movies = [NSFileManager.defaultManager URLsForDirectory:NSMoviesDirectory inDomains:NSUserDomainMask].firstObject;
+    NSURL *dir = [movies URLByAppendingPathComponent:@"LiteView" isDirectory:YES];
+    NSError *err = nil;
+    if ([_recorder startRecordingToDirectory:dir error:&err]) {
+        [self updateRecordUI];
+        [self showHUDTitle:LVL(@"Recording Started", @"Запись началась")
+                  subtitle:LVL(@"Press ⌘R to stop and save MP4", @"Нажмите ⌘R для остановки и сохранения MP4")
+                    symbol:@"record.circle.fill"];
+    } else {
+        [self showHUDTitle:LVL(@"Recording Failed", @"Ошибка записи")
+                  subtitle:(err.localizedDescription ?: @"")
+                    symbol:@"exclamationmark.triangle.fill"];
+    }
+}
+
+- (void)checkForUpdates:(id)sender {
+    (void)sender;
+    NSURL *apiURL = [NSURL URLWithString:@"https://api.github.com/repos/Ynwateam/LiteView/releases/latest"];
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:apiURL];
+    [req setValue:@"application/vnd.github+json" forHTTPHeaderField:@"Accept"];
+    [req setValue:@"LiteView" forHTTPHeaderField:@"User-Agent"];
+
+    [[NSURLSession.sharedSession dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (err || !data.length) {
+                NSAlert *a = [NSAlert new];
+                a.messageText = LVL(@"Update Check Failed", @"Не удалось проверить обновления");
+                a.informativeText = err.localizedDescription ?: LVL(@"Check your internet connection.", @"Проверьте подключение к интернету.");
+                [a runModal];
+                return;
+            }
+            NSDictionary *json = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+            NSString *tag = [json isKindOfClass:NSDictionary.class] ? json[@"tag_name"] : nil;
+            NSString *htmlUrl = [json isKindOfClass:NSDictionary.class] ? json[@"html_url"] : nil;
+            if (![tag isKindOfClass:NSString.class] || !tag.length) {
+                NSAlert *a = [NSAlert new];
+                a.messageText = LVL(@"Update Check Failed", @"Не удалось проверить обновления");
+                a.informativeText = LVL(@"Could not read release metadata from GitHub.", @"Не удалось прочитать данные релиза с GitHub.");
+                [a runModal];
+                return;
+            }
+            NSString *remoteVer = [tag hasPrefix:@"v"] ? [tag substringFromIndex:1] : tag;
+            NSString *localVer = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"0.0.0";
+            BOOL newer = ([remoteVer compare:localVer options:NSNumericSearch] == NSOrderedDescending);
+
+            NSAlert *a = [NSAlert new];
+            if (newer) {
+                a.messageText = [NSString stringWithFormat:LVL(@"LiteView %@ is available", @"Доступна новая версия LiteView %@"), tag];
+                a.informativeText = [NSString stringWithFormat:LVL(@"You are currently running v%@.", @"Сейчас установлена версия v%@."), localVer];
+                [a addButtonWithTitle:LVL(@"Open Release Page", @"Открыть страницу релиза")];
+                [a addButtonWithTitle:LVL(@"Later", @"Позже")];
+                if ([a runModal] == NSAlertFirstButtonReturn && [htmlUrl isKindOfClass:NSString.class]) {
+                    NSURL *u = [NSURL URLWithString:htmlUrl];
+                    if (u) [[NSWorkspace sharedWorkspace] openURL:u];
+                }
+            } else {
+                a.messageText = LVL(@"You're up to date", @"У вас актуальная версия");
+                a.informativeText = [NSString stringWithFormat:LVL(@"LiteView v%@ is the latest release.", @"LiteView v%@ — последняя версия."), localVer];
+                [a addButtonWithTitle:@"OK"];
+                [a runModal];
+            }
+        });
+    }] resume];
 }
 
 - (NSUInteger)nextSource {
@@ -1481,6 +1620,7 @@ static void appendVideoPacket(NSMutableData *target, uint8_t kind, uint64_t pts,
             }
             if (kind == 3) {
                 [sound play:bytes];
+                [self->_recorder pushAudioPCM:bytes];
                 if (sound.issue && active()) self.state = [LVL(@"Audio: ", @"Звук: ") stringByAppendingString:sound.issue];
             }
             if (kind == 1 || kind == 2) {
@@ -1503,6 +1643,7 @@ static void appendVideoPacket(NSMutableData *target, uint8_t kind, uint64_t pts,
                                         (unsigned long)gen, CACurrentMediaTime(), (unsigned long long)pts,
                                         CVPixelBufferGetWidth(image), CVPixelBufferGetHeight(image));
                             }
+                            [self->_recorder pushVideoFrame:image];
                             [self->_screen submit:image pts:pts sequence:frameID arrival:arrival generation:gen];
                         }]) {
                             atomic_store(&failed, YES);
@@ -1526,6 +1667,7 @@ static void appendVideoPacket(NSMutableData *target, uint8_t kind, uint64_t pts,
                     if (!active() || atomic_load(&failed)) return;
                     CVPixelBufferRef image = decodeJPEGToBGRA(bytes);
                     if (image) {
+                        [self->_recorder pushVideoFrame:image];
                         [self->_screen submit:image pts:pts sequence:frameID arrival:arrival generation:gen];
                         CVPixelBufferRelease(image);
                         if (!menuShown) {

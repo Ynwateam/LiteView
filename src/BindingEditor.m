@@ -283,6 +283,8 @@ static NSColor *badgeColorForControl(LVControl c) {
     NSView *_gamepadHeader;
     LVGamepadDiagramView *_gamepadDiagram;
     NSTextField *_gamepadActiveLabel;
+    NSSlider *_deadzoneSlider;
+    NSTextField *_deadzoneValueLabel;
 
     NSScrollView *_scrollView;
     LVFlippedView *_listDoc;
@@ -494,6 +496,25 @@ static NSColor *badgeColorForControl(LVControl c) {
     _gamepadActiveLabel.textColor = [NSColor colorWithWhite:1.0 alpha:0.65];
     [_gamepadHeader addSubview:_gamepadActiveLabel];
 
+    NSTextField *dzLabel = [NSTextField labelWithString:LVL(@"Stick Deadzone", @"Мёртвая зона стиков")];
+    dzLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    dzLabel.font = [NSFont systemFontOfSize:12 weight:NSFontWeightMedium];
+    dzLabel.textColor = [NSColor colorWithWhite:1.0 alpha:0.85];
+    [_gamepadHeader addSubview:dzLabel];
+
+    _deadzoneSlider = [NSSlider sliderWithValue:15 minValue:5 maxValue:30 target:self action:@selector(deadzoneChanged:)];
+    _deadzoneSlider.translatesAutoresizingMaskIntoConstraints = NO;
+    _deadzoneSlider.continuous = YES;
+    _deadzoneSlider.toolTip = LVL(@"Increase deadzone if your gamepad drifts or characters move on their own", @"Увеличьте, если стики дрифтят или персонаж двигается сам");
+    [_gamepadHeader addSubview:_deadzoneSlider];
+
+    _deadzoneValueLabel = [NSTextField labelWithString:@"15%"];
+    _deadzoneValueLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    _deadzoneValueLabel.font = [NSFont monospacedDigitSystemFontOfSize:12 weight:NSFontWeightSemibold];
+    _deadzoneValueLabel.textColor = [NSColor colorWithWhite:1.0 alpha:0.9];
+    _deadzoneValueLabel.alignment = NSTextAlignmentRight;
+    [_gamepadHeader addSubview:_deadzoneValueLabel];
+
     [NSLayoutConstraint activateConstraints:@[
         [_gamepadDiagram.leadingAnchor constraintEqualToAnchor:_gamepadHeader.leadingAnchor],
         [_gamepadDiagram.topAnchor constraintEqualToAnchor:_gamepadHeader.topAnchor],
@@ -502,12 +523,23 @@ static NSColor *badgeColorForControl(LVControl c) {
         [_gamepadDiagram.heightAnchor constraintEqualToConstant:184],
 
         [infoTitle.leadingAnchor constraintEqualToAnchor:_gamepadDiagram.trailingAnchor constant:16],
-        [infoTitle.topAnchor constraintEqualToAnchor:_gamepadHeader.topAnchor constant:18],
+        [infoTitle.topAnchor constraintEqualToAnchor:_gamepadHeader.topAnchor constant:14],
         [infoTitle.trailingAnchor constraintEqualToAnchor:_gamepadHeader.trailingAnchor],
 
         [_gamepadActiveLabel.leadingAnchor constraintEqualToAnchor:infoTitle.leadingAnchor],
-        [_gamepadActiveLabel.topAnchor constraintEqualToAnchor:infoTitle.bottomAnchor constant:8],
+        [_gamepadActiveLabel.topAnchor constraintEqualToAnchor:infoTitle.bottomAnchor constant:6],
         [_gamepadActiveLabel.trailingAnchor constraintEqualToAnchor:_gamepadHeader.trailingAnchor],
+
+        [dzLabel.leadingAnchor constraintEqualToAnchor:infoTitle.leadingAnchor],
+        [dzLabel.topAnchor constraintEqualToAnchor:_gamepadActiveLabel.bottomAnchor constant:12],
+
+        [_deadzoneValueLabel.trailingAnchor constraintEqualToAnchor:_gamepadHeader.trailingAnchor constant:-4],
+        [_deadzoneValueLabel.centerYAnchor constraintEqualToAnchor:dzLabel.centerYAnchor],
+        [_deadzoneValueLabel.widthAnchor constraintEqualToConstant:38],
+
+        [_deadzoneSlider.leadingAnchor constraintEqualToAnchor:infoTitle.leadingAnchor],
+        [_deadzoneSlider.trailingAnchor constraintEqualToAnchor:_gamepadHeader.trailingAnchor],
+        [_deadzoneSlider.topAnchor constraintEqualToAnchor:dzLabel.bottomAnchor constant:4],
     ]];
 }
 
@@ -863,6 +895,8 @@ static NSColor *badgeColorForControl(LVControl c) {
     _sensSlider.integerValue = _draft.mouseSensitivityPercent;
     _sensValueLabel.stringValue = [NSString stringWithFormat:@"%ld%%", (long)_draft.mouseSensitivityPercent];
     _invertYCheck.state = _draft.invertMouseY ? NSControlStateValueOn : NSControlStateValueOff;
+    _deadzoneSlider.integerValue = _draft.gamepadDeadzonePercent;
+    _deadzoneValueLabel.stringValue = [NSString stringWithFormat:@"%ld%%", (long)_draft.gamepadDeadzonePercent];
 
     for (LVKeySlotView *sv in _slotViews) {
         sv.inputCode = [_draft inputForControl:sv.control slot:sv.slot];
@@ -974,6 +1008,11 @@ static NSColor *badgeColorForControl(LVControl c) {
     _sensValueLabel.stringValue = [NSString stringWithFormat:@"%ld%%", (long)_draft.mouseSensitivityPercent];
 }
 
+- (void)deadzoneChanged:(NSSlider *)sender {
+    _draft.gamepadDeadzonePercent = sender.integerValue;
+    _deadzoneValueLabel.stringValue = [NSString stringWithFormat:@"%ld%%", (long)_draft.gamepadDeadzonePercent];
+}
+
 - (void)invertYChanged:(NSButton *)sender {
     _draft.invertMouseY = (sender.state == NSControlStateValueOn);
 }
@@ -995,6 +1034,7 @@ static NSColor *badgeColorForControl(LVControl c) {
     } else {
         for (NSInteger i = 0; i < LVControlButtonCount; ++i)
             [_draft assignGamepad:[defaults gamepadForControl:i] forControl:i];
+        _draft.gamepadDeadzonePercent = 15;
         _statusLabel.stringValue = LVL(@"Gamepad bindings reset to defaults", @"Раскладка геймпада сброшена к стандартной");
     }
     [self refreshValues];

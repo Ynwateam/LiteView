@@ -1,5 +1,9 @@
 # LiteView
 
+[![Latest release](https://img.shields.io/github/v/release/Ynwateam/LiteView)](https://github.com/Ynwateam/LiteView/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/Ynwateam/LiteView/total)](https://github.com/Ynwateam/LiteView/releases)
+[![macOS 13+ Apple Silicon](https://img.shields.io/badge/macOS-13.0%2B%20Apple%20Silicon-blue)](https://github.com/Ynwateam/LiteView/releases/latest)
+
 **English** | [Русский](README.ru.md)
 
 Low-latency USB video & audio streaming from **Nintendo Switch / Switch Lite** (Atmosphère) to **Mac** (Apple Silicon) with hardware **NVENC H.264** encoding, **VideoToolbox** decoding, **MetalFX + SMAA + RCAS** upscaling, **2× FrameGen**, and full **controller (gyro + rumble), keyboard, and mouse** input back to the Switch.
@@ -10,14 +14,14 @@ Low-latency USB video & audio streaming from **Nintendo Switch / Switch Lite** (
 
 Download the two release files from **[Releases](https://github.com/Ynwateam/LiteView/releases)**:
 
-### 1. Mac — `LiteView-v1.1.0-macOS-arm64.dmg`
+### 1. Mac — `LiteView-v1.2.0-macOS-arm64.dmg`
 1. Open the `.dmg` and drag **`LiteView.app`** into **Applications**.
 2. If macOS blocks the unsigned app on first launch, clear the quarantine flag in Terminal:
    ```bash
    xattr -cr /Applications/LiteView.app
    ```
 
-### 2. Nintendo Switch — `LiteView-v1.1.0-Switch-SD.zip`
+### 2. Nintendo Switch — `LiteView-v1.2.0-Switch-SD.zip`
 Extract the archive and copy it to your Switch SD card using either method:
 
 - **Mac via Hekate (`USB Tools → SD Card`) or SD card reader (easiest):**
@@ -56,16 +60,17 @@ Reboot your Switch into **Atmosphère**, connect a **USB-C ↔ Mac** cable, and 
   - Hardware **VideoToolbox** decoding + 16-bit **Metal** post-processing: `MetalFX Spatial`, `SMAA`, `RCAS`, `OLED` color profile.
   - **2× FrameGen** (**Veyra Edge-Aegis** GPU optical flow with UI/HUD protection and edge preservation, running asynchronously on Apple Silicon).
   - Native `1920×1080` input in **Ultra M4** mode automatically bypasses temporal TAA (`1080p 1:1 + RCAS`) for razor-sharp pixels.
-  - Automatic switch between Demo playback and live Switch feed on USB connect.
+  - Built-in **PNG Screenshots (`⌘S`)** and **MP4 Recording (`⌘R`)** with 48 kHz AAC audio, saved to `~/Pictures/LiteView` and `~/Movies/LiteView`.
+  - In-app **Check for Updates…** via GitHub Releases, plus automatic Demo-to-Switch switching on USB connect.
 - **Controller, Keyboard & Mouse Input**
-  - Pass-through for connected gamepads including **gyroscope/accelerometer** and **rumble** (CoreHaptics / controller haptics).
+  - Pass-through for connected gamepads including **gyroscope/accelerometer**, **rumble** (CoreHaptics / controller haptics), and adjustable **stick deadzone (5–30%)**.
   - Keyboard & mouse controller emulation: up to **3 keys / mouse buttons / scroll wheel** bindings per Switch button, presets (`PC & Mouse`, `Classic`), adjustable mouse sensitivity and Y-axis inversion.
 
 ---
 
 ## Requirements
 
-- **Mac:** Apple Silicon (`arm64`), **macOS 26.0+**.
+- **Mac:** Apple Silicon (`arm64`), **macOS 13.0+**.
 - **Switch / Switch Lite:** **Atmosphère** (tested on HOS 20.5).
 
 ---
@@ -80,7 +85,10 @@ Reboot your Switch into **Atmosphère**, connect a **USB-C ↔ Mac** cable, and 
 | **Original** / **Ultra M4** mode | `1` / `2` |
 | **OLED Colors** profile | `3` |
 | **SMAA** anti-aliasing | `4` |
+| **2× FrameGen** | `5` |
 | Toggle **HUD (FPS & bitrate)** | `0` |
+| Save **PNG Screenshot** | `⌘S` |
+| **Record MP4** (video + audio) | `⌘R` |
 | Mute / unmute **audio** | `⌘M` or speaker icon |
 | Press **Home** on Switch | `⌘⇧H` or **Home** button |
 | Fullscreen | `⌃⌘F` |
@@ -132,9 +140,9 @@ DEVKITPRO=/opt/devkitpro make -C /path/to/Atmosphere-1.11.2/stratosphere/litevie
 ### Package Release `.dmg` and `Switch-SD.zip`
 ```bash
 chmod +x tools/package_release.sh
-./tools/package_release.sh v1.1.0
+./tools/package_release.sh v1.2.0
 ```
-Outputs `dist/LiteView-v1.1.0-macOS-arm64.dmg`, `dist/LiteView-v1.1.0-Switch-SD.zip`, and `dist/SHA256SUMS.txt`.
+Outputs `dist/LiteView-v1.2.0-macOS-arm64.dmg`, `dist/LiteView-v1.2.0-Switch-SD.zip`, and `dist/SHA256SUMS.txt`.
 
 ### Local Self-Tests on Mac
 ```bash
