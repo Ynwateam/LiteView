@@ -14,14 +14,14 @@
 
 Скачайте два файла со страницы **[Releases](https://github.com/Ynwateam/LiteView/releases)**:
 
-### 1. Mac — `LiteView-v1.2.0-macOS-arm64.dmg`
+### 1. Mac — `LiteView-v1.2.1-macOS-arm64.dmg`
 1. Откройте `.dmg` и перетащите **`LiteView.app`** в папку **«Программы» (`Applications`)**.
 2. При первом запуске, если macOS заблокирует неподписанное приложение, выполните в Терминале:
    ```bash
    xattr -cr /Applications/LiteView.app
    ```
 
-### 2. Nintendo Switch — `LiteView-v1.2.0-Switch-SD.zip`
+### 2. Nintendo Switch — `LiteView-v1.2.1-Switch-SD.zip`
 Распакуйте архив и перенесите файлы на SD-карту одним из двух способов:
 
 - **На Mac через Hekate (`USB Tools → SD Card`) или картридер (проще всего):**
@@ -140,9 +140,9 @@ DEVKITPRO=/opt/devkitpro make -C /path/to/Atmosphere-1.11.2/stratosphere/litevie
 ### Сборка релизного `.dmg` и `Switch-SD.zip`
 ```bash
 chmod +x tools/package_release.sh
-./tools/package_release.sh v1.2.0
+./tools/package_release.sh v1.2.1
 ```
-Готовые артефакты (`LiteView-v1.2.0-macOS-arm64.dmg`, `LiteView-v1.2.0-Switch-SD.zip`, `SHA256SUMS.txt`) появятся в папке `dist/`.
+Готовые артефакты (`LiteView-v1.2.1-macOS-arm64.dmg`, `LiteView-v1.2.1-Switch-SD.zip`, `SHA256SUMS.txt`) появятся в папке `dist/`.
 
 ### Локальные тесты на Mac
 ```bash

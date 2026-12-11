@@ -14,14 +14,14 @@ Low-latency USB video & audio streaming from **Nintendo Switch / Switch Lite** (
 
 Download the two release files from **[Releases](https://github.com/Ynwateam/LiteView/releases)**:
 
-### 1. Mac — `LiteView-v1.2.0-macOS-arm64.dmg`
+### 1. Mac — `LiteView-v1.2.1-macOS-arm64.dmg`
 1. Open the `.dmg` and drag **`LiteView.app`** into **Applications**.
 2. If macOS blocks the unsigned app on first launch, clear the quarantine flag in Terminal:
    ```bash
    xattr -cr /Applications/LiteView.app
    ```
 
-### 2. Nintendo Switch — `LiteView-v1.2.0-Switch-SD.zip`
+### 2. Nintendo Switch — `LiteView-v1.2.1-Switch-SD.zip`
 Extract the archive and copy it to your Switch SD card using either method:
 
 - **Mac via Hekate (`USB Tools → SD Card`) or SD card reader (easiest):**
@@ -140,9 +140,9 @@ DEVKITPRO=/opt/devkitpro make -C /path/to/Atmosphere-1.11.2/stratosphere/litevie
 ### Package Release `.dmg` and `Switch-SD.zip`
 ```bash
 chmod +x tools/package_release.sh
-./tools/package_release.sh v1.2.0
+./tools/package_release.sh v1.2.1
 ```
-Outputs `dist/LiteView-v1.2.0-macOS-arm64.dmg`, `dist/LiteView-v1.2.0-Switch-SD.zip`, and `dist/SHA256SUMS.txt`.
+Outputs `dist/LiteView-v1.2.1-macOS-arm64.dmg`, `dist/LiteView-v1.2.1-Switch-SD.zip`, and `dist/SHA256SUMS.txt`.
 
 ### Local Self-Tests on Mac
 ```bash

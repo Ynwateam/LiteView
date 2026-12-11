@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-VER="${1:-v1.2.0}"
+VER="${1:-v1.2.1}"
 VI_NSP="${LITEVIEW_VI_NSP:-../Atmosphere/stratosphere/liteview-vi/out/nintendo_nx_arm64_armv8a/release/liteview-vi.nsp}"
 NX_NSP="${LITEVIEW_NX_NSP:-switch/liteview-nx.nsp}"
 OVL="${LITEVIEW_OVL:-overlay/LiteView.ovl}"

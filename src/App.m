@@ -1181,7 +1181,12 @@ enum {
 
 - (void)applicationDidResignActive:(NSNotification *)note { [self pauseInput]; }
 - (void)applicationWillTerminate:(NSNotification *)note {
+    BOOL hadUsbInput = self.usbInputAvailable;
+    _input.gamepadForwarding = NO;
     [self pauseInput];
+    if (hadUsbInput) {
+        [NSThread sleepForTimeInterval:0.05];
+    }
     if (_recorder.isRecording) {
         [_recorder stopRecordingWithCompletion:nil];
     }
