@@ -11,6 +11,9 @@ typedef NS_ENUM(NSInteger, LVUpscaleMode) {
 @property(atomic) BOOL oledColors;
 @property(atomic) BOOL smaaEnabled;
 @property(atomic) BOOL frameGenEnabled;
+@property(atomic) BOOL lowLatency, videoSR, cameraMotion, protectForeground, protectSight, temporalSR, occluded;
+@property(atomic) double refreshHz;
+@property(atomic) double gpuSeconds;
 @property(atomic) NSUInteger generation;
 @property(atomic) double currentFps;
 @property(atomic,copy) NSString *resolutionSummary;

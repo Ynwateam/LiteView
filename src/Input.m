@@ -261,11 +261,18 @@ static BOOL controllerMotion(GCController *pad, BOOL enabled, LVRotationState *s
 }
 @end
 
+// Do not create a Switch controller just because a pad is paired to macOS.
+// A press or stick deflection claims the slot until focus/ownership changes.
+static BOOL wantsPad(LVPadState pad) {
+    return pad.buttons || abs(pad.lx)>5500 || abs(pad.ly)>5500 ||
+           abs(pad.rx)>5500 || abs(pad.ry)>5500;
+}
+
 @implementation LVInput {
     GCController *_pads[LVInputSlots];
     LVPadHaptics *_haptics[LVInputSlots];
     LVPadHaptics *_testHaptics;
-    BOOL _rumbling[LVInputSlots];
+    BOOL _rumbling[LVInputSlots], _claimed[LVInputSlots];
     dispatch_queue_t _hapticQueue[LVInputSlots];
     LVInputMotion _motionReport;
     LVRotationState _rotation[LVInputSlots];
@@ -408,6 +415,7 @@ static BOOL controllerMotion(GCController *pad, BOOL enabled, LVRotationState *s
                 _rotation[i] = (LVRotationState){0};
                 _pads[i].playerIndex = GCControllerPlayerIndexUnset;
                 _pads[i] = nil;
+                _claimed[i] = NO;
             }
         for (GCController *pad in connected) {
             if (!pad.extendedGamepad) continue;
@@ -422,16 +430,18 @@ static BOOL controllerMotion(GCController *pad, BOOL enabled, LVRotationState *s
         }
         for (unsigned i = 0; i < LVInputSlots; ++i) {
             if (!_pads[i]) continue;
-            report.active |= 1u << i;
-            if (foreground) {
-                report.pads[i] = readGamepad(_pads[i].extendedGamepad, _bindings);
+            LVPadState current=foreground?readGamepad(_pads[i].extendedGamepad, _bindings):(LVPadState){0};
+            _claimed[i]=foreground && (_claimed[i] || wantsPad(current));
+            if (_claimed[i]) {
+                report.active |= 1u << i;
+                report.pads[i] = current;
                 if (self.advancedInput && self.rumbleEnabled && _pads[i].haptics) motion.rumble_mask |= 1u << i;
             }
-            if (controllerMotion(_pads[i], foreground && self.advancedInput && self.motionEnabled,
+            if (controllerMotion(_pads[i], _claimed[i] && self.advancedInput && self.motionEnabled,
                                  &_rotation[i], &motion.pads[i])) {
                 motion.motion_mask |= 1u << i;
             }
-            if (!foreground || !self.advancedInput || !self.rumbleEnabled) [self stopRumbleAtSlot:i];
+            if (!_claimed[i] || !self.advancedInput || !self.rumbleEnabled) [self stopRumbleAtSlot:i];
         }
     } else {
         for (unsigned i = 0; i < LVInputSlots; ++i) {
@@ -440,6 +450,7 @@ static BOOL controllerMotion(GCController *pad, BOOL enabled, LVRotationState *s
             _haptics[i] = nil;
             _pads[i].playerIndex = GCControllerPlayerIndexUnset;
             _pads[i] = nil;
+            _claimed[i] = NO;
         }
     }
     if (foreground && _mouseCaptured) {
@@ -460,7 +471,7 @@ static BOOL controllerMotion(GCController *pad, BOOL enabled, LVRotationState *s
     _report = report;
     _includeMouse = foreground && _mouseCaptured;
     if (!_includeMouse) _mouseMotion = (MouseMotion){0};
-    if (!foreground) _homeUntil = 0;
+    if (!foreground) { _homeUntil = 0; _latchedButtons = 0; }
     os_unfair_lock_unlock(&_lock);
     if (changed && self.onActivity) self.onActivity();
 }
@@ -476,16 +487,24 @@ static BOOL controllerMotion(GCController *pad, BOOL enabled, LVRotationState *s
 }
 
 - (void)releaseMouse {
-    if (!_mouseCaptured) return;
+    BOOL captured = _mouseCaptured;
     _mouseCaptured = NO;
-    CGAssociateMouseAndMouseCursorPosition(true);
-    [NSCursor unhide];
     memset(_held, 0, sizeof(_held));
     os_unfair_lock_lock(&_lock);
+    // The timer stops polling when the last input source is released.
+    // Publish a complete neutral snapshot before waking the USB thread.
     _includeMouse = NO;
     _latchedButtons = 0;
+    _homeUntil = 0;
     _mouseMotion = (MouseMotion){0};
+    _report = lvInputNeutral();
+    _motionReport = lvInputMotionNeutral();
     os_unfair_lock_unlock(&_lock);
+    if (self.onActivity) self.onActivity();
+    if (captured) {
+        CGAssociateMouseAndMouseCursorPosition(true);
+        [NSCursor unhide];
+    }
 }
 
 - (void)applyHeldInput:(NSInteger)code down:(BOOL)down {

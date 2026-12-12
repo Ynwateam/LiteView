@@ -13,3 +13,10 @@ dist/
 *.tsv
 *.lv
 !resources/demo.lv
+!resources/grove.lv
+!resources/dusk.lv
+!resources/sight.lv
+!resources/foreground.lv
+!resources/slats.lv
+!resources/hud.lv
+__pycache__/

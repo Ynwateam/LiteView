@@ -187,6 +187,9 @@ enum {
 @property(atomic) NSUInteger generation;
 @property(atomic, copy) NSString *state;
 @property(nonatomic, copy) NSString *autotestPath;
+@property(atomic) NSUInteger demoStride;
+@property(nonatomic,copy) NSString *replayPath;
+@property(nonatomic) NSUInteger replayHeight;
 @property(atomic, copy) NSString *usbMetricsPath;
 @property(atomic, copy) NSString *usbCapturePath;
 @property(atomic, copy) NSString *usbIngress;
@@ -220,7 +223,7 @@ enum {
     NSMenu *_mouseSensitivityMenu;
     NSMutableArray<NSMenuItem *> *_modeMenuItems;
     NSMenuItem *_usbMenuItem;
-    NSMenuItem *_demoMenuItem;
+    NSMenuItem *_demoMenuItem, *_sightMenuItem, *_textDemoItem, *_layerDemoItem, *_slatsDemoItem, *_groveDemoItem, *_duskDemoItem, *_tsrItem, *_videoSRItem;
     NSMenuItem *_keyboardMouseItem;
     NSMenuItem *_gamepadsItem;
     NSMenuItem *_oledMenuItem;
@@ -419,6 +422,7 @@ enum {
         [fx.trailingAnchor constraintEqualToAnchor:_screen.trailingAnchor constant:-14],
     ]];
     _statsHudView = fx;
+    label.maximumNumberOfLines=3;
     _statsHudLabel = label;
 }
 
@@ -431,15 +435,17 @@ enum {
     NSString *res = _screen.resolutionSummary;
     NSString *resPart = res.length ? [NSString stringWithFormat:@" · %@", res] : @"";
     if (_usingUSB && codec.length) {
-        double fps = (_screen.frameGenEnabled && renderFps > 0.5) ? renderFps : (rxFps > 0.5 ? rxFps : renderFps);
-        NSString *fgTag = _screen.frameGenEnabled ? @" · FG 2×" : @"";
-        _statsHudLabel.stringValue = [NSString stringWithFormat:LVL(@"%@%@%@ · %.1f fps · %.1f Mbps", @"%@%@%@ · %.1f к/с · %.1f Мбит/с"), codec, resPart, fgTag, fps, mbps];
+        NSDictionary *snap=[_screen metricsSnapshot];
+        double synth=[snap[@"generatedFps"] doubleValue], real=[snap[@"originalFps"] doubleValue];
+        _statsHudLabel.stringValue = [NSString stringWithFormat:LVL(@"%@%@ · USB %.1f · %.1f Mbps\nDisplay %.1f (%.1f + FG %.1f) · Mac %.1f ms · drop %lu\nLong intervals (2 s) %lu · FG discarded %lu",@"%@%@ · USB %.1f · %.1f Мбит/с\nВывод %.1f (%.1f + FG %.1f) · Mac %.1f мс · пропуск %lu\nДлинные интервалы за 2 с %lu · отброшено FG %lu"),codec,resPart,rxFps,mbps,renderFps,real,synth,[snap[@"p50Ms"] doubleValue],(unsigned long)[snap[@"skipped"] unsignedIntegerValue],(unsigned long)[snap[@"recentGaps"] unsignedIntegerValue],(unsigned long)[snap[@"discardedFG"] unsignedIntegerValue]];
     } else if (_usingUSB) {
         _statsHudLabel.stringValue = res.length
             ? [NSString stringWithFormat:LVL(@"USB · %@ · waiting for stream", @"USB · %@ · ожидание потока"), res]
             : LVL(@"USB · waiting for stream", @"USB · ожидание потока");
     } else if (renderFps > 0.5) {
-        _statsHudLabel.stringValue = res.length
+        NSDictionary *snap=[_screen metricsSnapshot];
+        _statsHudLabel.stringValue = _screen.frameGenEnabled ?
+            [NSString stringWithFormat:@"%@ · %.1f + FG %.1f → %.1f",res?:@"",[snap[@"originalFps"] doubleValue],[snap[@"generatedFps"] doubleValue],renderFps] : res.length
             ? [NSString stringWithFormat:LVL(@"%@ · %.1f fps", @"%@ · %.1f к/с"), res, renderFps]
             : [NSString stringWithFormat:LVL(@"%.1f fps", @"%.1f к/с"), renderFps];
     } else {
@@ -457,6 +463,7 @@ enum {
         size_t ph = CGDisplayModeGetPixelHeight(dm);
         double hz = CGDisplayModeGetRefreshRate(dm);
         CFRelease(dm);
+        _screen.refreshHz=hz>1?hz:MAX(60,scr.maximumFramesPerSecond);
         if (hz > 0.5) {
             _screen.displayInfo = [NSString stringWithFormat:LVL(@"Display %zu×%zu@%.0f Hz", @"Экран %zu×%zu@%.0f Гц"), pw, ph, hz];
         } else {
@@ -480,6 +487,8 @@ enum {
     }
     _oledMenuItem.state = oled ? NSControlStateValueOn : NSControlStateValueOff;
     _smaaMenuItem.state = smaa ? NSControlStateValueOn : NSControlStateValueOff;
+    _tsrItem.state = _screen.temporalSR && smaa && !_screen.videoSR && m==LVUpscaleModeUltraM4 ? NSControlStateValueOn : NSControlStateValueOff;
+    _videoSRItem.state = _screen.videoSR ? NSControlStateValueOn : NSControlStateValueOff;
     _fgMenuItem.state = fg ? NSControlStateValueOn : NSControlStateValueOff;
     _hudMenuItem.state = _statsHudVisible ? NSControlStateValueOn : NSControlStateValueOff;
     _muteMenuItem.state = self.soundMuted ? NSControlStateValueOn : NSControlStateValueOff;
@@ -573,7 +582,7 @@ enum {
     [self updateModeUI];
     [self updateStatsHUD];
     if (showHUD) {
-        [self showHUDTitle:(fg ? LVL(@"5 · FrameGen 2×: On", @"5 · FrameGen 2×: Вкл") : LVL(@"5 · FrameGen 2×: Off", @"5 · FrameGen 2×: Выкл"))
+        [self showHUDTitle:(fg ? LVL(@"5 · FrameGen 3.0 Hybrid Auto: On", @"5 · FrameGen 3.0 Hybrid Auto: Вкл") : LVL(@"5 · FrameGen 3.0 Hybrid Auto: Off", @"5 · FrameGen 3.0 Hybrid Auto: Выкл"))
                   subtitle:[LVScreen modeSubtitle:_screen.mode oled:_screen.oledColors smaa:_screen.smaaEnabled frameGen:fg]
                     symbol:@"waveform.path.ecg"];
     }
@@ -592,7 +601,7 @@ enum {
 }
 
 - (void)applicationDidFinishLaunching:(NSNotification *)note {
-    [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+    [NSApp setActivationPolicy:self.autotestPath.length ? NSApplicationActivationPolicyAccessory : NSApplicationActivationPolicyRegular];
 
     NSMenu *bar = [NSMenu new];
     NSMenuItem *appItem = [NSMenuItem new]; [bar addItem:appItem];
@@ -611,6 +620,31 @@ enum {
     _usbMenuItem.target = self;
     _demoMenuItem = [source addItemWithTitle:LVL(@"Demo", @"Демо") action:@selector(demo:) keyEquivalent:@""];
     _demoMenuItem.target = self;
+    _sightMenuItem=[source addItemWithTitle:LVL(@"Demo · Camera and crosshair (900p)",@"Демо · Поворот и прицел (900p)") action:@selector(sightDemo:) keyEquivalent:@""];
+    _sightMenuItem.target=self;
+    _textDemoItem=[source addItemWithTitle:LVL(@"Demo · Subtitles (900p)",@"Демо · Субтитры (900p)") action:@selector(testDemo:) keyEquivalent:@""];
+    _textDemoItem.target=self;
+    _layerDemoItem=[source addItemWithTitle:LVL(@"Demo · Camera turn (900p)",@"Демо · Поворот камеры (900p)") action:@selector(testDemo:) keyEquivalent:@""];
+    _layerDemoItem.target=self;
+    _slatsDemoItem=[source addItemWithTitle:LVL(@"Demo · Moving screen (720p)",@"Демо · Движущаяся решётка (720p)") action:@selector(testDemo:) keyEquivalent:@""];
+    _slatsDemoItem.target=self;
+    _groveDemoItem=[source addItemWithTitle:LVL(@"Demo · Forest (900p)",@"Демо · Лес (900p)") action:@selector(testDemo:) keyEquivalent:@""];
+    _groveDemoItem.target=self;
+    _duskDemoItem=[source addItemWithTitle:LVL(@"Demo · Dusk (720p)",@"Демо · Сумерки (720p)") action:@selector(testDemo:) keyEquivalent:@""];
+    _duskDemoItem.target=self;
+    NSArray *args=NSProcessInfo.processInfo.arguments;
+    self.demoStride=[args containsObject:@"--demo20"]?3:
+        (([args containsObject:@"--demo30"] || (self.replayPath.length && ![args containsObject:@"--real60"]))?2:1);
+    NSMenuItem *rate=[source addItemWithTitle:LVL(@"Demo input rate",@"Частота входа демо") action:nil keyEquivalent:@""];
+    NSMenu *rates=[[NSMenu alloc] initWithTitle:rate.title];
+    rate.submenu=rates;
+    for(NSUInteger i=1;i<=3;i++){
+        NSString *title=[NSString stringWithFormat:LVL(@"%lu fps",@"%lu к/с"),(unsigned long)(60/i)];
+        NSMenuItem *entry=[rates addItemWithTitle:title action:@selector(selectDemoRate:) keyEquivalent:@""];
+        entry.tag=i;
+        entry.target=self;
+        entry.state=self.demoStride==i?NSControlStateValueOn:NSControlStateValueOff;
+    }
 
     NSMenuItem *inputItem = [[NSMenuItem alloc] initWithTitle:LVL(@"Controls", @"Управление") action:nil keyEquivalent:@""];
     NSMenu *inputMenu = [[NSMenu alloc] initWithTitle:LVL(@"Controls", @"Управление")];
@@ -710,8 +744,26 @@ enum {
     _oledMenuItem.target = self;
     _smaaMenuItem = [view addItemWithTitle:@"4 · TAA + SMAA" action:@selector(toggleSMAA:) keyEquivalent:@"4"];
     _smaaMenuItem.target = self;
-    _fgMenuItem = [view addItemWithTitle:@"5 · FrameGen 2×" action:@selector(toggleFrameGen:) keyEquivalent:@"5"];
+    _tsrItem=[view addItemWithTitle:LVL(@"Ultra · LiteView TSR (upscaling)",@"Ultra · LiteView TSR (при увеличении)") action:@selector(toggleTSR:) keyEquivalent:@""];
+    _tsrItem.target=self;
+    _fgMenuItem = [view addItemWithTitle:@"5 · FrameGen 3.0 Hybrid Auto" action:@selector(toggleFrameGen:) keyEquivalent:@"5"];
     _fgMenuItem.target = self;
+    NSMenuItem *camItem=[view addItemWithTitle:LVL(@"FG · Camera motion compensation",@"FG · Компенсация движения камеры") action:@selector(toggleCameraMotion:) keyEquivalent:@""];
+    camItem.target=self;
+    camItem.state=NSControlStateValueOn;
+    NSMenuItem *foreground=[view addItemWithTitle:LVL(@"FG · Protect foreground during turns",@"FG · Защита силуэта при повороте") action:@selector(toggleForeground:) keyEquivalent:@""];
+    foreground.target=self;
+    foreground.state=NSControlStateValueOn;
+    NSMenuItem *sight=[view addItemWithTitle:LVL(@"FG · Protect crosshair",@"FG · Защита прицела") action:@selector(toggleSight:) keyEquivalent:@""];
+    sight.target=self;
+    sight.state=NSControlStateValueOn;
+    NSMenuItem *fast=[view addItemWithTitle:LVL(@"FG · Prioritize latency",@"FG · Минимальная задержка") action:@selector(toggleLowLatency:) keyEquivalent:@""];
+    fast.target=self;
+    if (@available(macOS 26.0,*)) {
+        NSMenuItem *sr=[view addItemWithTitle:LVL(@"Ultra · Apple Video SR (720p → 1080p)",@"Ultra · Apple Video SR (720p → 1080p)") action:@selector(toggleVideoSR:) keyEquivalent:@""];
+        _videoSRItem=sr;
+        sr.target=self;
+    }
     _hudMenuItem = [view addItemWithTitle:LVL(@"0 · HUD (FPS & Bitrate)", @"0 · HUD (FPS и битрейт)") action:@selector(toggleStatsHUD:) keyEquivalent:@"0"];
     _hudMenuItem.target = self;
     _muteMenuItem = [view addItemWithTitle:LVL(@"Mute Audio", @"Выключить звук") action:@selector(toggleMute:) keyEquivalent:@"m"];
@@ -730,7 +782,7 @@ enum {
     _window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 1200, 720)
                                           styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable
                                             backing:NSBackingStoreBuffered defer:NO];
-    _window.title = @"LiteView";
+    _window.title = @"LiteView · FrameGen 3.0 Hybrid Canopy";
     _window.releasedWhenClosed = NO;
     _window.minSize = NSMakeSize(980, 520);
     _window.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
@@ -805,13 +857,15 @@ enum {
     [_oledButton setButtonType:NSButtonTypePushOnPushOff];
     _oledButton.bezelStyle = NSBezelStyleRounded;
 
-    _smaaButton = [NSButton buttonWithTitle:@"4 · TAA+SMAA" target:self action:@selector(toggleSMAA:)];
+    _smaaButton = [NSButton buttonWithTitle:@"4 · AA+" target:self action:@selector(toggleSMAA:)];
     [_smaaButton setButtonType:NSButtonTypePushOnPushOff];
     _smaaButton.bezelStyle = NSBezelStyleRounded;
 
-    _fgButton = [NSButton buttonWithTitle:@"5 · FG 2×" target:self action:@selector(toggleFrameGen:)];
+    _fgButton = [NSButton buttonWithTitle:@"5 · FG Auto" target:self action:@selector(toggleFrameGen:)];
     [_fgButton setButtonType:NSButtonTypePushOnPushOff];
     _fgButton.bezelStyle = NSBezelStyleRounded;
+    _fgButton.toolTip=LVL(@"Adaptive interpolation up to the display refresh rate",@"Генерация с учётом частоты экрана. При 60 к/с на 60 Гц работает без вставок");
+    _smaaButton.toolTip=LVL(@"Ultra · diagonal edges and temporal anti-aliasing",@"Ultra · сглаживание диагоналей и временное сглаживание");
 
     _hudButton = [NSButton buttonWithTitle:@"0 · HUD" target:self action:@selector(toggleStatsHUD:)];
     [_hudButton setButtonType:NSButtonTypePushOnPushOff];
@@ -854,11 +908,43 @@ enum {
 
     [self setupHUDPanel];
     [self setupStatsHUD];
+    _screen.frameGenEnabled=YES;
+    _screen.temporalSR=YES;
+    if(self.autotestPath.length)self.soundMuted=YES;
+    [self setStatsHudVisible:YES showHUD:NO];
     [self updateDisplayInfo];
     [self updateModeUI];
     [self updateInputButtonsUI];
 
     [_window center];
+    if(self.autotestPath.length) {
+        _window.ignoresMouseEvents=YES;
+        if([NSProcessInfo.processInfo.arguments containsObject:@"--test-large"])
+            [_window setContentSize:NSMakeSize(1920,1080)];
+        // An occluded Metal drawable can be discarded by WindowServer.
+        // Leave the user’s keyboard focus on their current window.
+        [_window setFrameTopLeftPoint:NSMakePoint(NSMinX(NSScreen.mainScreen.visibleFrame)+12,
+                                                  NSMaxY(NSScreen.mainScreen.visibleFrame)-12)];
+        [_window orderFrontRegardless];
+        if(self.replayPath.length) {
+            __weak LVApp *owner=self;
+            [NSTimer scheduledTimerWithTimeInterval:5 repeats:YES block:^(NSTimer *timer) {
+                LVApp *app=owner;
+                if(!app){[timer invalidate];return;}
+                NSDictionary *m=[app->_screen metricsSnapshot];
+                NSLog(@"Replay visible=%d elapsed=%@ originals=%@ generated=%@ drop=%@",
+                      !!(app->_window.occlusionState&NSWindowOcclusionStateVisible),
+                      m[@"elapsed"],m[@"originals"],m[@"generated"],m[@"skipped"]);
+            }];
+        }
+        // Submit only after AppKit has committed the first visible layer tree.
+        [CATransaction flush];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self demo:nil];
+            [self runAutotestSequence];
+        });
+        return;
+    }
     [_window makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
 
@@ -871,7 +957,7 @@ enum {
         if (!strong || NSApp.modalWindow != nil || strong->_window.attachedSheet) return event;
         const BOOL captured = strong->_input.isMouseCaptured;
         if (captured && event.type == NSEventTypeKeyDown && event.keyCode == 53) {
-            [strong releaseKeyboardMouse];
+            [strong returnSwitchControls:nil];
             return nil;
         }
         NSInteger key = -1;
@@ -954,7 +1040,7 @@ enum {
         strong->_status.toolTip = strong->_status.stringValue;
         [strong updateStatsHUD];
         [strong updateIdleCursor];
-        if (!strong->_usingUSB && !strong->_manualNonUSB && !strong->_movie && !strong.autotestPath.length && !strong->_usbProbeBusy) {
+        if (!strong.replayPath.length && !strong->_usingUSB && !strong->_manualNonUSB && !strong->_movie && !strong.autotestPath.length && !strong->_usbProbeBusy) {
             CFTimeInterval now = CACurrentMediaTime();
             if (now - strong->_lastUSBProbe >= 1.5) {
                 strong->_lastUSBProbe = now;
@@ -974,15 +1060,49 @@ enum {
         }
     }];
 
-    if (self.usbMetricsPath.length || (!self.autotestPath.length && LVUSBHasDevice())) {
+    // Allow A/B comparison without grabbing another running LiteView's USB device.
+    BOOL slats=[NSProcessInfo.processInfo.arguments containsObject:@"--slats"] && !self.autotestPath.length;
+    BOOL layers=[NSProcessInfo.processInfo.arguments containsObject:@"--layers"] && !self.autotestPath.length;
+    BOOL sightDemo=[NSProcessInfo.processInfo.arguments containsObject:@"--sight"] && !self.autotestPath.length;
+    BOOL grove=[NSProcessInfo.processInfo.arguments containsObject:@"--grove"] && !self.autotestPath.length;
+    BOOL dusk=[NSProcessInfo.processInfo.arguments containsObject:@"--dusk"] && !self.autotestPath.length;
+    if (grove || dusk || layers || slats || sightDemo || self.autotestPath.length ||
+        [NSRunningApplication runningApplicationsWithBundleIdentifier:@"local.liteview.framegen30guard"].count ||
+        [NSRunningApplication runningApplicationsWithBundleIdentifier:@"local.liteview.framegen30flow"].count ||
+        [NSRunningApplication runningApplicationsWithBundleIdentifier:@"local.liteview.framegen30motion"].count ||
+        [NSRunningApplication runningApplicationsWithBundleIdentifier:@"local.liteview.framegen30hybrid"].count ||
+        [NSRunningApplication runningApplicationsWithBundleIdentifier:@"local.liteview.framegen30mac"].count ||
+        [NSRunningApplication runningApplicationsWithBundleIdentifier:@"local.liteview.framegen28mac"].count ||
+        [NSRunningApplication runningApplicationsWithBundleIdentifier:@"local.liteview.framegen27mac"].count ||
+        [NSRunningApplication runningApplicationsWithBundleIdentifier:@"local.liteview.framegen26mac"].count ||
+        [NSRunningApplication runningApplicationsWithBundleIdentifier:@"local.liteview.framegen25mac"].count ||
+        [NSRunningApplication runningApplicationsWithBundleIdentifier:@"local.liteview.framegen29"].count ||
+        [NSRunningApplication runningApplicationsWithBundleIdentifier:@"local.liteview.framegen28"].count ||
+        [NSRunningApplication runningApplicationsWithBundleIdentifier:@"local.liteview.framegen27"].count ||
+        [NSRunningApplication runningApplicationsWithBundleIdentifier:@"local.liteview.framegen26"].count ||
+        [NSRunningApplication runningApplicationsWithBundleIdentifier:@"local.liteview.framegen25"].count ||
+        [NSRunningApplication runningApplicationsWithBundleIdentifier:@"local.liteview.framegen24"].count ||
+        [NSRunningApplication runningApplicationsWithBundleIdentifier:@"local.liteview.framegen23"].count ||
+        [NSRunningApplication runningApplicationsWithBundleIdentifier:@"local.liteview.framegen22"].count ||
+        [NSRunningApplication runningApplicationsWithBundleIdentifier:@"local.liteview.framegen21"].count ||
+        [NSRunningApplication runningApplicationsWithBundleIdentifier:@"local.liteview.framegen2"].count ||
+        [NSRunningApplication runningApplicationsWithBundleIdentifier:@"local.liteview.player"].count)
+        _manualNonUSB=YES;
+    if (self.usbMetricsPath.length || (!_manualNonUSB && LVUSBHasDevice())) {
         [self usb:nil];
+    } else if(grove || dusk){
+        [self testDemo:grove?_groveDemoItem:_duskDemoItem];
+    } else if(slats){
+        [self testDemo:_slatsDemoItem];
+    } else if (layers) {
+        [self testDemo:_layerDemoItem];
+    } else if (sightDemo) {
+        [self sightDemo:nil];
     } else {
         [self demo:nil];
     }
 
-    if (self.autotestPath.length) {
-        [self runAutotestSequence];
-    } else {
+    {
         [self showHUDTitle:[LVScreen modeTitle:_screen.mode]
                   subtitle:[LVScreen modeSubtitle:_screen.mode oled:_screen.oledColors smaa:_screen.smaaEnabled]
                     symbol:[LVApp symbolForMode:_screen.mode]];
@@ -994,7 +1114,14 @@ enum {
         @{@"mode": @(LVUpscaleModeNative), @"oled": @NO, @"sec": @2.6},
         @{@"mode": @(LVUpscaleModeUltraM4), @"oled": @NO, @"sec": @2.6},
         @{@"mode": @(LVUpscaleModeUltraM4), @"oled": @YES, @"sec": @2.6},
+        @{@"mode": @0, @"oled": @NO, @"sec": @4.2, @"fg": @YES, @"half": @YES},
+        @{@"mode": @1, @"oled": @NO, @"sec": @4.2, @"fg": @YES, @"half": @YES},
+        @{@"mode": @1, @"oled": @NO, @"sec": @4.2, @"fg": @YES, @"half": @YES, @"sr": @YES},
+        @{@"mode": @1, @"oled": @YES, @"sec": @3.2, @"fg": @YES},
     ];
+    BOOL full=[NSProcessInfo.processInfo.arguments containsObject:@"--real60"];
+    BOOL quick=[NSProcessInfo.processInfo.arguments containsObject:@"--quick"];
+    if(self.replayPath.length)steps=@[@{@"mode":@1,@"oled":@NO,@"sec":@(quick?16.0:68.0),@"fg":@YES,@"half":@(!full)}];
     NSMutableArray *results = [NSMutableArray array];
     __block NSUInteger idx = 0;
     __block void (^runStep)(void) = nil;
@@ -1014,12 +1141,18 @@ enum {
         NSInteger m = [step[@"mode"] integerValue];
         BOOL oled = [step[@"oled"] boolValue];
         double sec = [step[@"sec"] doubleValue];
+        strong.demoStride=(strong.replayPath.length && [NSProcessInfo.processInfo.arguments containsObject:@"--demo20"])?3:([step[@"half"] boolValue]?2:1);
+        strong->_screen.videoSR=[step[@"sr"] boolValue];
+        [strong setFrameGen:[step[@"fg"] boolValue] showHUD:NO];
         [strong setOled:oled showHUD:NO];
-        [strong selectMode:m showHUD:YES];
+        [strong selectMode:m showHUD:NO];
 
         void (^nextBlock)(void) = runStep;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(sec * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             NSMutableDictionary *snap = [[strong->_screen metricsSnapshot] mutableCopy];
+            if(strong.replayPath.length && ([snap[@"inputWidth"] intValue]!=(strong.replayHeight*16/9) || [snap[@"elapsed"] doubleValue]<(quick?10:60) || (!full && [snap[@"generated"] intValue]<(quick?100:1000)))) {
+                NSLog(@"Incomplete FG replay %@",snap);exit(77);
+            }
             snap[@"oledColors"] = @(oled);
             snap[@"stepIndex"] = @(idx);
             [results addObject:snap];
@@ -1113,6 +1246,8 @@ enum {
     _input.gamepadForwarding = NO;
     _gamepadsItem.state = NSControlStateValueOff;
     [self pauseInput];
+    [self showHUDTitle:LVL(@"Switch controls", @"Управление на Switch")
+              subtitle:LVL(@"Mac gamepads · ⇧⌘G", @"Геймпады Mac · ⇧⌘G") symbol:@"gamecontroller"];
 }
 
 - (void)pressHome:(id)sender {
@@ -1151,7 +1286,7 @@ enum {
 
 - (void)toggleKeyboardMouse:(id)sender {
     if (_input.isMouseCaptured) {
-        [self releaseKeyboardMouse];
+        [self returnSwitchControls:nil];
     } else if (self.usbInputAvailable && [self inputForeground] && !_bindingEditor) {
         [self noteMouseActivity];
         if ([_input captureMouse]) {
@@ -1160,7 +1295,7 @@ enum {
             CGWarpMouseCursorPosition(CGPointMake(point.x, NSMaxY(NSScreen.screens.firstObject.frame) - point.y));
             [self updateInputButtonsUI];
             [self showHUDTitle:LVL(@"Keyboard & Mouse Captured", @"Клавиатура и мышь подключены к Switch")
-                      subtitle:LVL(@"Press Esc to release cursor back to Mac", @"Нажми Esc, чтобы вернуть курсор Mac")
+                      subtitle:LVL(@"Esc returns control to Switch", @"Esc возвращает управление на Switch")
                         symbol:@"keyboard.badge.ellipsis"];
         } else {
             NSBeep();
@@ -1203,6 +1338,10 @@ enum {
     if (_mouseMonitor) { [NSEvent removeMonitor:_mouseMonitor]; _mouseMonitor = nil; }
 }
 
+- (void)windowDidChangeOcclusionState:(NSNotification *)note {
+    if (note.object==_window && !self.autotestPath.length)
+        _screen.occluded=(_window.occlusionState & NSWindowOcclusionStateVisible)==0;
+}
 - (void)windowDidResignKey:(NSNotification *)note { [self pauseInput]; }
 - (void)windowDidResize:(NSNotification *)note { [self positionHUD]; [self updateDisplayInfo]; }
 - (void)windowDidMove:(NSNotification *)note { [self positionHUD]; }
@@ -1228,6 +1367,53 @@ enum {
 - (void)mode:(id)sender { [self selectMode:_modes.selectedSegment showHUD:YES]; }
 - (void)toggleOLED:(id)sender { [self setOled:!_screen.oledColors showHUD:YES]; }
 - (void)toggleSMAA:(id)sender { [self setSmaa:!_screen.smaaEnabled showHUD:YES]; }
+- (void)toggleSight:(NSMenuItem *)item {
+    _screen.protectSight=!_screen.protectSight;
+    item.state=_screen.protectSight?NSControlStateValueOn:NSControlStateValueOff;
+    [self showHUDTitle:LVL(@"Crosshair protection",@"Защита прицела")
+              subtitle:_screen.protectSight?LVL(@"On",@"Вкл"):LVL(@"Off",@"Выкл")
+                symbol:@"scope"];
+}
+- (void)toggleForeground:(NSMenuItem *)item {
+    _screen.protectForeground=!_screen.protectForeground;
+    item.state=_screen.protectForeground?NSControlStateValueOn:NSControlStateValueOff;
+    [self showHUDTitle:LVL(@"Foreground during turns",@"Защита силуэта при повороте")
+              subtitle:_screen.protectForeground?LVL(@"On",@"Вкл"):LVL(@"Off",@"Выкл")
+                symbol:@"square.on.square"];
+}
+- (void)toggleCameraMotion:(NSMenuItem *)item {
+    _screen.cameraMotion=!_screen.cameraMotion;
+    item.state=_screen.cameraMotion?NSControlStateValueOn:NSControlStateValueOff;
+    [self showHUDTitle:LVL(@"Camera motion",@"Движение камеры")
+              subtitle:_screen.cameraMotion?LVL(@"Global and local motion",@"Камера и объекты"):LVL(@"Local motion only",@"Только локальное движение")
+                symbol:@"video"];
+}
+- (void)toggleLowLatency:(NSMenuItem *)sender {
+    _screen.lowLatency=!_screen.lowLatency;
+    sender.state=_screen.lowLatency?NSControlStateValueOn:NSControlStateValueOff;
+}
+- (void)toggleTSR:(NSMenuItem *)sender {
+    BOOL on=sender.state!=NSControlStateValueOn;
+    _screen.temporalSR=on;
+    if(on){
+        _screen.videoSR=NO;
+        [self setSmaa:YES showHUD:NO];
+        [self selectMode:LVUpscaleModeUltraM4 showHUD:NO];
+    }
+    [self updateModeUI];
+    [self showHUDTitle:on?@"LiteView TSR":@"MetalFX Spatial"
+              subtitle:on?LVL(@"Active when upscaling · AA+ on",@"При увеличении разрешения · AA+ вкл"):LVL(@"TSR off",@"TSR выключен")
+                symbol:@"sparkles"];
+}
+- (void)toggleVideoSR:(NSMenuItem *)sender {
+    _screen.videoSR=!_screen.videoSR;
+    if(_screen.videoSR)_screen.temporalSR=NO;
+    [self updateModeUI];
+    if(_screen.videoSR && _screen.mode!=LVUpscaleModeUltraM4) [self selectMode:LVUpscaleModeUltraM4 showHUD:NO];
+    [self showHUDTitle:_screen.videoSR?@"Apple Video SR":@"MetalFX"
+              subtitle:_screen.videoSR?LVL(@"720p to 1080p · MetalFX fallback",@"720p → 1080p · резервный режим MetalFX"):@"Ultra M4"
+                symbol:@"sparkles"];
+}
 - (void)toggleFrameGen:(id)sender { [self setFrameGen:!_screen.frameGenEnabled showHUD:YES]; }
 - (void)toggleStatsHUD:(id)sender { [self setStatsHudVisible:!_statsHudVisible showHUD:YES]; }
 - (void)toggleMute:(id)sender {
@@ -1363,6 +1549,8 @@ enum {
     [self updateModeUI];
     _usbMenuItem.state = NSControlStateValueOff;
     _demoMenuItem.state = NSControlStateValueOff;
+    _sightMenuItem.state = NSControlStateValueOff;
+    _groveDemoItem.state = _duskDemoItem.state = _textDemoItem.state = _slatsDemoItem.state = _layerDemoItem.state = NSControlStateValueOff;
     [_movie pause]; [_movieTimer invalidate]; _movieTimer = nil; _movie = nil; _movieOutput = nil;
     self.generation += 1;
     _screen.generation = self.generation;
@@ -1414,6 +1602,26 @@ enum {
     [NSRunLoop.mainRunLoop addTimer:_movieTimer forMode:NSRunLoopCommonModes];
 }
 
+- (void)selectDemoRate:(NSMenuItem *)item {
+    if(item.tag<1 || item.tag>3 || self.demoStride==(NSUInteger)item.tag)return;
+    self.demoStride=item.tag;
+    for(NSMenuItem *entry in item.menu.itemArray)
+        entry.state=entry==item?NSControlStateValueOn:NSControlStateValueOff;
+    if(_usingUSB || _movie || self.autotestPath.length)return;
+    for(NSMenuItem *demo in @[_groveDemoItem,_duskDemoItem,_textDemoItem,_slatsDemoItem,_layerDemoItem]){
+        if(demo.state==NSControlStateValueOn){[self testDemo:demo];return;}
+    }
+    if(_sightMenuItem.state==NSControlStateValueOn)[self sightDemo:item];
+    else if(_demoMenuItem.state==NSControlStateValueOn)[self demo:item];
+}
+- (void)sightDemo:(id)sender {
+    _manualNonUSB=YES;
+    [self stream:NO demoName:@"sight"];
+}
+- (void)testDemo:(NSMenuItem *)sender {
+    _manualNonUSB=YES;
+    [self stream:NO demoName:sender==_groveDemoItem?@"grove":sender==_duskDemoItem?@"dusk":sender==_textDemoItem?@"hud":(sender==_slatsDemoItem?@"slats":@"foreground")];
+}
 - (void)demo:(id)sender {
     if (sender) _manualNonUSB = YES;
     [self stream:NO];
@@ -1495,6 +1703,12 @@ static void appendVideoPacket(NSMutableData *target, uint8_t kind, uint64_t pts,
 }
 
 - (void)stream:(BOOL)usb {
+    [self stream:usb demoName:@"demo"];
+}
+- (void)stream:(BOOL)usb demoName:(NSString *)name {
+    BOOL shortLoop=![name isEqualToString:@"demo"];
+    BOOL is900=shortLoop && ![name isEqualToString:@"dusk"] && ![name isEqualToString:@"slats"];
+    if(self.autotestPath.length && usb) { NSLog(@"Ignoring USB during isolated display test");return; }
     NSUInteger initialRequest = self.videoCaptureRequest;
     NSUInteger gen = [self nextSource];
     _usingUSB = usb;
@@ -1502,13 +1716,20 @@ static void appendVideoPacket(NSMutableData *target, uint8_t kind, uint64_t pts,
         _streamActivity = [NSProcessInfo.processInfo beginActivityWithOptions:(NSActivityUserInitiated | NSActivityIdleDisplaySleepDisabled)
                                                                        reason:@"LiteView active USB stream"];
     }
-    (usb ? _usbMenuItem : _demoMenuItem).state = NSControlStateValueOn;
+    NSMenuItem *source=usb?_usbMenuItem:_demoMenuItem;
+    if([name isEqualToString:@"sight"])source=_sightMenuItem;
+    if([name isEqualToString:@"grove"])source=_groveDemoItem;
+    if([name isEqualToString:@"dusk"])source=_duskDemoItem;
+    if([name isEqualToString:@"slats"])source=_slatsDemoItem;
+    if([name isEqualToString:@"foreground"])source=_layerDemoItem;
+    if([name isEqualToString:@"hud"])source=_textDemoItem;
+    source.state=NSControlStateValueOn;
     [self updateModeUI];
     self.usbIngress = nil;
     self.usbFps = 0.0;
     self.usbMbps = 0.0;
     self.usbCodecLabel = nil;
-    self.state = usb ? LVL(@"USB · waiting for LiteView/1 sender", @"USB · ожидаю отправитель LiteView/1") : LVL(@"Demo · 720p60", @"Демо · 720p60");
+    self.state = usb ? LVL(@"USB · waiting for LiteView/1 sender", @"USB · ожидаю отправитель LiteView/1") : (self.demoStride==3 ? LVL(@"Demo · 20 fps input",@"Демо · вход 20 к/с") : self.demoStride==2 ? LVL(@"Demo · 30 fps input",@"Демо · вход 30 к/с") : (is900?LVL(@"Demo · 900p60", @"Демо · 900p60"):LVL(@"Demo · 720p60", @"Демо · 720p60")));
     dispatch_async(_reader, ^{
         LVActive active = ^BOOL { return self.generation == gen; };
         NSString *metricsPath = usb ? self.usbMetricsPath : nil;
@@ -1525,7 +1746,7 @@ static void appendVideoPacket(NSMutableData *target, uint8_t kind, uint64_t pts,
             NSLog(@"LiteView USB metrics: %s", strerror(errno));
         }
         LVDecoder *decoder = [[LVDecoder alloc] initPreferringSoftware:NO];
-        dispatch_queue_t videoQueue = dispatch_queue_create("LiteView.VideoDecode", DISPATCH_QUEUE_SERIAL);
+        dispatch_queue_t videoQueue = dispatch_queue_create("LiteView.VideoDecode", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL,QOS_CLASS_USER_INITIATED,0));
         LVSound *sound = [LVSound new];
         sound.muted = self.soundMuted;
         self.activeSound = sound;
@@ -1545,9 +1766,14 @@ static void appendVideoPacket(NSMutableData *target, uint8_t kind, uint64_t pts,
         NSMutableArray<NSArray<NSNumber *> *> *rxWindow = [NSMutableArray array];
         LVPacket receive = ^(uint8_t kind, uint64_t pts, NSData *bytes) { @autoreleasepool {
             if (!active() || atomic_load(&failed)) return;
+            if (self.replayPath.length && (usb || (kind!=1 && kind!=2))) { NSLog(@"Unexpected packet in isolated replay");exit(75); }
             if (!usb) {
                 if (first) { start = CACurrentMediaTime(); basePts = pts; first = NO; }
                 double due = start + ((double)pts - (double)basePts) / 1e6;
+                if(self.replayPath.length && [NSProcessInfo.processInfo.arguments containsObject:@"--jitter"] && kind==2) {
+                    if(seq%29==8) due+=.021;
+                    else if(seq%11==4) due+=.006;
+                }
                 while (active() && due > CACurrentMediaTime()) [NSThread sleepForTimeInterval:MIN(0.01, due - CACurrentMediaTime())];
                 if (!active()) return;
             }
@@ -1630,6 +1856,7 @@ static void appendVideoPacket(NSMutableData *target, uint8_t kind, uint64_t pts,
             }
             if (kind == 1 || kind == 2) {
                 uint64_t frameID = (kind == 2) ? seq++ : 0;
+                NSUInteger stride=usb?1:MAX(1u,self.demoStride);
                 dispatch_async(videoQueue, ^{ @autoreleasepool {
                     if (!active() || atomic_load(&failed)) return;
                     menuShown = NO;
@@ -1648,15 +1875,17 @@ static void appendVideoPacket(NSMutableData *target, uint8_t kind, uint64_t pts,
                                         (unsigned long)gen, CACurrentMediaTime(), (unsigned long long)pts,
                                         CVPixelBufferGetWidth(image), CVPixelBufferGetHeight(image));
                             }
+                            if(self.replayPath.length && (CVPixelBufferGetWidth(image)!=(self.replayHeight*16/9) || CVPixelBufferGetHeight(image)!=self.replayHeight)) exit(76);
+                            if(frameID%stride)return;
                             [self->_recorder pushVideoFrame:image];
-                            [self->_screen submit:image pts:pts sequence:frameID arrival:arrival generation:gen];
+                            [self->_screen submit:image pts:pts sequence:(frameID/stride) arrival:arrival generation:gen];
                         }]) {
                             atomic_store(&failed, YES);
                         }
                         BOOL recovering = decoder.isRecovering;
                         if (recovering != wasRecovering) {
                             self.state = recovering ? LVL(@"H.264 · stream break, waiting for keyframe", @"H.264 · разрыв потока, жду ключевой кадр")
-                                : (usb ? [LVL(@"USB · video recovered · ", @"USB · видео восстановлено · ") stringByAppendingString:decoder.decoderName] : LVL(@"Demo · 720p60", @"Демо · 720p60"));
+                                : (usb ? [LVL(@"USB · video recovered · ", @"USB · видео восстановлено · ") stringByAppendingString:decoder.decoderName] : (self.demoStride==3 ? LVL(@"Demo · 20 fps input",@"Демо · вход 20 к/с") : self.demoStride==2 ? LVL(@"Demo · 30 fps input",@"Демо · вход 30 к/с") : (is900?LVL(@"Demo · 900p60", @"Демо · 900p60"):LVL(@"Demo · 720p60", @"Демо · 720p60"))));
                             wasRecovering = recovering;
                         }
                     }
@@ -1708,7 +1937,7 @@ static void appendVideoPacket(NSMutableData *target, uint8_t kind, uint64_t pts,
                                 (unsigned long)gen, arrival, msg.UTF8String);
                     }
                     NSLog(@"LV_PROBE: %s", msg.UTF8String);
-                    self.state = msg;
+                    if (![msg hasPrefix:@"LVLOAD "]) self.state = msg;
                 }
             }
         }};
@@ -1753,13 +1982,14 @@ static void appendVideoPacket(NSMutableData *target, uint8_t kind, uint64_t pts,
                 }
             }
         } else {
-            NSData *demo = [NSData dataWithContentsOfURL:[NSBundle.mainBundle URLForResource:@"demo" withExtension:@"lv"]];
+            NSData *demo = self.replayPath.length?[NSData dataWithContentsOfFile:self.replayPath]:[NSData dataWithContentsOfURL:[NSBundle.mainBundle URLForResource:name withExtension:@"lv"]];
+            if(self.replayPath.length)NSLog(@"FG replay %@ bytes=%lu",self.replayPath,(unsigned long)demo.length);
             if (!demo) self.state = LVL(@"Missing demo video", @"Отсутствует тестовый ролик");
             while (demo && active() && !atomic_load(&failed)) { @autoreleasepool {
                 LVParser *parser = [LVParser new];
-                first = YES; seq += 2;
+                first = YES; seq += 6;
                 if (![parser push:demo packet:receive] || !parser.atBoundary) { self.state = LVL(@"Corrupted demo stream", @"Повреждён тестовый поток"); break; }
-                double tail = start + 2.0 - CACurrentMediaTime();
+                double tail = start + (self.replayPath.length?(self.replayHeight==1080?3.0:1.5):(shortLoop?1.5:2.0)) - CACurrentMediaTime();
                 if (active() && tail > 0 && tail < 0.1) [NSThread sleepForTimeInterval:tail];
             }}
         }
@@ -1803,6 +2033,10 @@ int main(int argc, const char *argv[]) {
         NSApplication *app = [NSApplication sharedApplication];
         LVApp *delegate = [LVApp new];
         for (int i = 1; i + 1 < argc; i++) {
+            if (!strcmp(argv[i], "--replay1080") || !strcmp(argv[i], "--replay900") || !strcmp(argv[i], "--replay720")) {
+                delegate.replayHeight=!strcmp(argv[i],"--replay720")?720:(!strcmp(argv[i],"--replay900")?900:1080);
+                delegate.replayPath=[NSString stringWithUTF8String:argv[i+1]];
+            }
             if (!strcmp(argv[i], "--autotest")) delegate.autotestPath = [NSString stringWithUTF8String:argv[i + 1]];
             if (!strcmp(argv[i], "--usb-metrics")) delegate.usbMetricsPath = [NSString stringWithUTF8String:argv[i + 1]];
             if (!strcmp(argv[i], "--usb-capture")) delegate.usbCapturePath = [NSString stringWithUTF8String:argv[i + 1]];

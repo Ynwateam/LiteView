@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-<key>CFBundleExecutable</key><string>LiteView</string><key>CFBundleIconFile</key><string>AppIcon</string><key>CFBundleIdentifier</key><string>local.liteview.player</string>
-<key>CFBundleName</key><string>LiteView</string><key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>4</string><key>CFBundleShortVersionString</key><string>1.2.1</string>
+<key>CFBundleExecutable</key><string>LiteView</string><key>CFBundleIconFile</key><string>AppIcon</string><key>CFBundleIdentifier</key><string>local.liteview.framegen30canopy</string>
+<key>CFBundleName</key><string>LiteView FG 3.0 Hybrid Canopy</string><key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleVersion</key><string>3005</string><key>CFBundleShortVersionString</key><string>3.0.0</string>
 <key>LSMinimumSystemVersion</key><string>13.0</string><key>NSHighResolutionCapable</key><true/>
 </dict></plist>
