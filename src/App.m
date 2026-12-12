@@ -782,7 +782,7 @@ enum {
     _window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 1200, 720)
                                           styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable
                                             backing:NSBackingStoreBuffered defer:NO];
-    _window.title = @"LiteView · FrameGen 3.0 Hybrid Canopy";
+    _window.title = @"LiteView · FrameGen 3.0 Canopy Motion";
     _window.releasedWhenClosed = NO;
     _window.minSize = NSMakeSize(980, 520);
     _window.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
@@ -1068,6 +1068,7 @@ enum {
     BOOL dusk=[NSProcessInfo.processInfo.arguments containsObject:@"--dusk"] && !self.autotestPath.length;
     if (grove || dusk || layers || slats || sightDemo || self.autotestPath.length ||
         [NSRunningApplication runningApplicationsWithBundleIdentifier:@"local.liteview.framegen30guard"].count ||
+        [NSRunningApplication runningApplicationsWithBundleIdentifier:@"local.liteview.framegen30canopy"].count ||
         [NSRunningApplication runningApplicationsWithBundleIdentifier:@"local.liteview.framegen30flow"].count ||
         [NSRunningApplication runningApplicationsWithBundleIdentifier:@"local.liteview.framegen30motion"].count ||
         [NSRunningApplication runningApplicationsWithBundleIdentifier:@"local.liteview.framegen30hybrid"].count ||

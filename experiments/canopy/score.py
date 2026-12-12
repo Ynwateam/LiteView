@@ -11,7 +11,7 @@ def edges(x):
  y=luminance(x)
  return tile(abs(y-np.roll(y,1,1))+abs(y-np.roll(y,1,0)))
 def score(clip,tags):
- plate=read(clip+'.mask',4);truth=read('guard-'+clip+'-1.rgb')
+ plate=read(clip+'.mask',4);truth=read('previous-'+clip+'-1.rgb')
  region=plate[...,3];inside=minimum_filter((region==1).astype('u1'),(1,9,9))>0
  # Ignore tiles touching the object at any of the three presentation times
  sky=np.array([tile(m>0)==0 for m in region])

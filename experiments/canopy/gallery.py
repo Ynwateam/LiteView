@@ -7,7 +7,7 @@ for c,k,n in [('dusk',2,83),('dusk',2,41),('dusk',3,46),('dusk',3,1),('grove',2,
     assert n%k
     def clip(t,step):
         return np.memmap('build/'+t+'-'+c+'-'+str(step)+'.rgb','u1','r').reshape(-1,512,800,3)[n]
-    frames=[clip('guard',k),clip(tag,k),clip('guard',1)]
+    frames=[clip('previous',k),clip(tag,k),clip('previous',1)]
     label={'grove':'Forest / Лес','dusk':'Dusk / Сумерки','canyon':'Canyon / Каньон'}[c]
     slides.append([label+f'  ·  {60//k} → 60  ·  #{n}',[base64.b64encode(q.tobytes()).decode() for q in frames]])
 Path('Comparison.html').write_text('''<!doctype html><html lang="ru"><meta charset=utf-8><title>LiteView · Силуэт и фон</title><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -15,7 +15,7 @@ Path('Comparison.html').write_text('''<!doctype html><html lang="ru"><meta chars
 <header>LITEVIEW　/　FRAMEGEN 3.0　<button id="lang">English</button></header>
 <h1 id="title"></h1><p id="about"></p>
 <nav><button id="prev" aria-label="Previous">←</button><select id="scene" aria-label="Scene"></select><button id="next" aria-label="Next">→</button><button id="zoom">1∶1</button></nav>
-<main id="grid"><article>01　Guard<canvas id="p0"></canvas></article><article>02　Canopy<canvas id="p1"></canvas></article><article><span id="ref"></span><canvas id="p2"></canvas></article></main>
+<main id="grid"><article>01　Canopy 3.0<canvas id="p0"></canvas></article><article>02　Motion<canvas id="p1"></canvas></article><article><span id="ref"></span><canvas id="p2"></canvas></article></main>
 <p id="footer"></p>
 <script>
 const data=DATA,el=q=>document.querySelector(q),scene=el('#scene');
@@ -24,7 +24,7 @@ let ru=navigator.language.startsWith('ru'),zoom=false;
 function localize(){
  document.documentElement.lang=ru?'ru':'en';
  el('#lang').textContent=ru?'English':'Русский';
- document.title=el('#title').textContent=ru?'Где фон проходит сквозь силуэт':'When the background leaks through';
+ document.title=el('#title').textContent=ru?'Движение и границы объектов':'Motion and object boundaries';
  el('#about').textContent=ru?'Оба варианта получили одинаковые кадры. Третий столбец показывает пропущенный при интерполяции кадр из исходных 60 к/с. Сравните поверхность объекта, просвет в центре и тонкие полосы по бокам.':'Both builds saw the same input. The third panel shows the frame withheld from the 60 fps source. Compare the surface, the gap in the middle and the thin strips at the edges.';
  el('#ref').textContent=ru?'03　Эталон':'03　Reference';
  el('#footer').textContent=ru?'Фрагменты 800 × 512 из вывода Metal 1920 × 1080. Стрелки переключают примеры. Для оценки мерцания нужен тест всей последовательности.':'800 × 512 crops from the 1920 × 1080 Metal output. Use the arrow keys to browse successes and failures. Flicker is measured separately over complete sequences.';

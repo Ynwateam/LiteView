@@ -2118,7 +2118,7 @@ static NSString *const kLVMetalSource = @
 "    return clamp(outRgb, 0.0f, 1.0f);}\n"
 "\n"
 "// Restore the slope of a sampled edge, never extend the local luma range.\n"
-"// This pass is applied only to a single interpolated midpoint.\n"
+"// Apply to each insert. No generated texture feeds the history.\n"
 "kernel void fg_recover_edges(texture2d<half, access::read> src [[texture(0)]],\n"
 "                             texture2d<half, access::write> dst [[texture(1)]],\n"
 "                             texture2d<float, access::sample> ui [[texture(2)]],\n"
@@ -2141,6 +2141,24 @@ static NSString *const kLVMetalSource = @
 "        half offset=clamp(gain*(lum-.5h*(a+b)),min(0.h,min(a,b)-lum),max(0.h,max(a,b)-lum));\n"
 "        half coverage=1.h-half(smoothstep(.04f,.30f,max(mask.x,mask.y)));\n"
 "        c.rgb=saturate(c.rgb+coverage*clamp(offset,-.022h,.022h));\n"
+"    }\n"
+"    // Texture loses modulation at fractional shifts. Limit the lift on\n"
+"    // isolated peaks and skip high-contrast edges and stable overlays.\n"
+"    half lo=min(min(l,r),min(u,d)),hi=max(max(l,r),max(u,d));\n"
+"    half range=hi-lo;\n"
+"    if(range>.012h && range<.31h && camera[2].y>.10f && camera[3].x<2.f){\n"
+"        constexpr sampler tap(coord::normalized, address::clamp_to_edge, filter::linear);\n"
+"        float2 mask=ui.sample(tap,(float2(gid)+.5f)/float2(size)).rg;\n"
+"        half band=smoothstep(.012h,.06h,range)*(1.h-smoothstep(.115h,.24h,range));\n"
+"        half residual=lum-(l+r+u+d)*.25h;\n"
+"        half activity=min(abs(l-lum)+abs(r-lum),abs(u-lum)+abs(d-lum));\n"
+"        half coverage=smoothstep(.002h,.026h,activity);\n"
+"        // Restore more contrast in low-amplitude grain. In a strong\n"
+"        // gradient, a larger gain would accentuate phase errors.\n"
+"        half gainFine=.27h+.22h*(1.h-smoothstep(.042h,.14h,range));\n"
+"        half lift=clamp(residual*gainFine,-.014h,.014h)*coverage;\n"
+"        half weight=band*half(1.f-smoothstep(.012f,.12f,max(mask.x,mask.y)));\n"
+"        c.rgb=saturate(c.rgb+weight*lift);\n"
 "    }\n"
 "    dst.write(c,gid);\n"
 "}\n"
@@ -2194,6 +2212,108 @@ static NSString *const kLVMetalSource = @
 "    float3 fromPrev=curr.sample(lin,uv-motion).rgb;\n"
 "    float3 fromCurr=prev.sample(lin,uv+motion).rgb;\n"
 "    return min(lvMaterial(fromPrev-c),lvMaterial(fromCurr-d))>.065f;\n"
+"}\n"
+"// The two endpoints of a camera trajectory may agree even when they are\n"
+"// both behind the same moving object. Test the reverse correspondence at\n"
+"// the observed surface, including luma when the two materials have similar\n"
+"// chroma. Neighbouring patches can lend velocity but never their colour.\n"
+"inline float3 lvVisibleSurface(texture2d<float, access::sample> prev,\n"
+"                               texture2d<float, access::sample> curr,\n"
+"                               texture2d<float, access::sample> field,\n"
+"                               float2 uv,float2 dims,float t,float2 cam,\n"
+"                               float3 original,float3 next,float3 candidate) {\n"
+"    constexpr sampler lin(coord::normalized, address::clamp_to_edge, filter::linear);\n"
+"    float3 screen=mix(original,next,t);\n"
+"    float delta=length(candidate-screen);\n"
+"    if(delta<.034f || length(cam*dims)<5.f)return candidate;\n"
+"    float4 local=field.sample(lin,uv);\n"
+"    float same=length(original-next);\n"
+"    if(same>.28f && local.z<.10f && lvMaterial(original-next)>.05f)return candidate;\n"
+"    float2 motion=local.xy/max(.001f,local.z);\n"
+"    float3 f=curr.sample(lin,uv-cam).rgb;\n"
+"    float3 r=prev.sample(lin,uv+cam).rgb;\n"
+"    float direct=length(original-f),reverse=length(next-r);\n"
+"    float cross=min(direct,reverse);\n"
+"    float opposed=max(direct,reverse);\n"
+"    if(opposed<.036f && local.z<.10f && same>.08f)return candidate;\n"
+"    float2 weighted=local.xy*local.z;\n"
+"    float mass=local.z*local.z;\n"
+"    float support=local.z;\n"
+"    float agreement=0.f,blocked=0.f,material=0.f,rigid=0.f,spread=0.f;\n"
+"    float2 du=1.f/dims;\n"
+"    for(int k=0;k<4;k++){\n"
+"        float2 at=uv+float2(k==0?-1:k==1?1:0,k==2?-1:k==3?1:0)*du*5.f;\n"
+"        float4 patch=field.sample(lin,at);\n"
+"        weighted+=patch.xy*patch.z;\n"
+"        mass+=patch.z*patch.z;\n"
+"        support=max(patch.z,support);\n"
+"        float3 a=prev.sample(lin,at).rgb,b=curr.sample(lin,at).rgb;\n"
+"        float sc=length(a-b);\n"
+"        spread+=min(.14f,max(length(a-original),length(b-next)));\n"
+"        float l=length(a-curr.sample(lin,at-cam).rgb),r0=length(b-prev.sample(lin,at+cam).rgb);\n"
+"        float fail=mix(min(l,r0),max(l,r0),.22f);\n"
+"        rigid+=smoothstep(.004f,.056f,sc-fail+.011f);\n"
+"        agreement+=1.f-smoothstep(.03f,.105f,sc);\n"
+"        blocked+=smoothstep(.012f,.070f,fail-.5f*sc);\n"
+"        material+=1.f-smoothstep(.008f,.041f,lvMaterial(a-b));\n"
+"    }\n"
+"    float valid=smoothstep(.12f,.62f,mass);\n"
+"    float2 v=mix(weighted/max(.001f,mass),motion,smoothstep(.20f,.64f,local.z))*du;\n"
+"    if(length(v-cam)*dims.y<1.6f)return candidate;\n"
+"    float3 a=prev.sample(lin,uv+t*v).rgb,b=curr.sample(lin,uv-(1.f-t)*v).rgb;\n"
+"    float3 aligned=mix(a,b,t);\n"
+"    float err=length(a-b);\n"
+"    float fit=1.f-smoothstep(.035f,.138f,err);\n"
+"    float coherentPatch=smoothstep(1.7f,3.55f,agreement)*smoothstep(.8f,2.4f,blocked);\n"
+"    float coherentHue=smoothstep(2.f,3.8f,material)*(1.f-smoothstep(.008f,.038f,lvMaterial(original-next)));\n"
+"    float steady=smoothstep(.9f,2.7f,agreement)*coherentHue;\n"
+"    float backing=smoothstep(.7f,2.2f,blocked+smoothstep(.035f,.09f,cross));\n"
+"    float staticMatch=max(coherentPatch,steady*backing)*(1.f-smoothstep(.06f,.19f,same));\n"
+"    float dynamicMatch=fit*valid*smoothstep(.13f,.64f,support);\n"
+"    float contrast=smoothstep(.04f,.135f,cross+.035f*blocked);\n"
+"    float trust=max(staticMatch,dynamicMatch*contrast);\n"
+"    if(coherentHue>.52f && delta>.09f && agreement>1.3f){\n"
+"        float rejected=smoothstep(.012f,.062f,cross+.018f*blocked);\n"
+"        trust=max(trust,coherentHue*rejected*(1.f-smoothstep(.08f,.23f,same)));\n"
+"    }\n"
+"    // When one endpoint is uncovered, require local agreement in both frames\n"
+"    // and reject a long projection that conflicts with the surrounding material.\n"
+"    float inside=smoothstep(1.7f,3.0f,agreement)*smoothstep(1.5f,3.35f,material);\n"
+"    float conflict=smoothstep(.04f,.116f,opposed+.016f*blocked);\n"
+"    float consistent=1.f-smoothstep(.055f,.16f,same);\n"
+"    trust=max(trust,inside*consistent*conflict);\n"
+"    float3 target=mix(screen,aligned,fit*valid*(1.f-smoothstep(.04f,.13f,length(aligned-screen)-same)));\n"
+"    // A strong change of brightness alone is not evidence that the layer\n"
+"    // vanished. At a narrow opening, reject an incompatible hue only if\n"
+"    // both endpoints agree about the local material.\n"
+"    float tint=lvMaterial(original-next);\n"
+"    float displaced=lvMaterial(candidate-screen);\n"
+"    float reliable=smoothstep(1.35f,3.10f,material)*(1.f-smoothstep(.012f,.04f,tint));\n"
+"    float chroma=reliable*smoothstep(.028f,.074f,displaced-.55f*tint)*conflict;\n"
+"    float layer=max(chroma,smoothstep(2.f,3.55f,agreement)*coherentHue*conflict);\n"
+"    float3 nearest=t<.5f?original:next;\n"
+"    float3 visible=mix(screen,nearest,smoothstep(.09f,.35f,same)*abs(2.f*t-1.f));\n"
+"    target=mix(target,visible,layer*smoothstep(.012f,.043f,lvMaterial(target-screen)));\n"
+"    trust=max(trust,layer);\n"
+"    float correction=smoothstep(.022f,.075f,length(candidate-target));\n"
+"    // Give reliable camera-aligned patches priority over stationary coincidences.\n"
+"    float pan=smoothstep(.40f,2.4f,rigid+smoothstep(.005f,.06f,same-cross));\n"
+"    float unreliable=1.f-smoothstep(.5f,2.15f,blocked);\n"
+"    float compact=(1.f-smoothstep(.15f,.39f,spread))*smoothstep(1.7f,3.55f,material);\n"
+"    float occlusion=compact*smoothstep(1.25f,2.85f,agreement)*smoothstep(.06f,.135f,opposed);\n"
+"    float reject=max(pan,unreliable)*(1.f-occlusion);\n"
+"    // Dense moving textures have coincidental matches at isolated taps.\n"
+"    // Require tighter forward and reverse support when local contrast is high.\n"
+"    float variance=smoothstep(.17f,.435f,spread);\n"
+"    float weak=1.f-smoothstep(.75f,2.8f,blocked-rigid);\n"
+"    reject=max(reject,variance*weak);\n"
+"    // Keep ownership across illumination changes when the camera result\n"
+"    // has a different material and independent neighbours corroborate it.\n"
+"    float incompatible=min(lvMaterial(candidate-original),lvMaterial(candidate-next));\n"
+"    float veto=smoothstep(.018f,.06f,incompatible-.4f*tint)*smoothstep(1.3f,3.2f,material);\n"
+"    float strong=smoothstep(1.35f,3.35f,agreement)*smoothstep(.055f,.14f,opposed);\n"
+"    reject*=1.f-max(veto,compact*strong);\n"
+"    return mix(candidate,target,trust*correction*(1.f-reject));\n"
 "}\n"
 "kernel void fg_warp_rgba16f(texture2d<float, access::sample> prevTex [[texture(0)]],\n"
 "                            texture2d<float, access::sample> currTex [[texture(1)]],\n"
@@ -2303,6 +2423,8 @@ static NSString *const kLVMetalSource = @
 "                    transported=mix(transported,left>right?b:a,abs(left-right));\n"
 "                lock=max(lock,max(ink,min(left,right)));\n"
 "            }\n"
+"            if(layers && mask.g<.22f && (camera[2].x>.010f || local.z>.20f))\n"
+"                transported=lvVisibleSurface(prevTex,currTex,shortField,uv,dims,t,speed,c,d,transported);\n"
 "            outTex.write(float4(mix(transported,mix(c,d,t),lock),1.f),gid);return;\n"
 "        }\n"
 "    }\n"
@@ -2750,6 +2872,8 @@ static NSString *const kLVMetalSource = @
 "        constexpr sampler lc(coord::normalized, address::clamp_to_edge, filter::linear);\n"
 "        float3 a=prevTex.sample(lc,uv).rgb,b=currTex.sample(lc,uv).rgb;\n"
 "        float g=uiMask.sample(lc,uv).g;\n"
+"        if((options&4u) && camera[3].z>=2.f && g<.22f && camera[0].z>.27f)\n"
+"            value=lvVisibleSurface(prevTex,currTex,shortField,uv,dims,t,lvCameraPath(uv,t,camera).xy,a,b,value);\n"
 "        if(g>.04f && length(a-b)<.21f && (!center || g>.55f))value=mix(a,b,t);\n"
 "        if((options&4u) && camera[3].z>=2.f && camera[0].z>.43f && camera[2].x<.14f){\n"
 "            float3 anchor=mix(a,b,t);\n"
@@ -3106,7 +3230,7 @@ static NSString *const kLVMetalSource = @
     id<MTLTexture> _fgFlowBwd[5];
     id<MTLTexture> _fgFlowTmp[5];
     id<MTLTexture> _fgUiMask[2];
-    id<MTLTexture> _fgRefinedTex;
+    id<MTLTexture> _fgRefinedTex, _fgEdgeScratch;
     id<MTLTexture> _fgMidTex;
     int _fgIdx;
     int _fgMaskIdx;
@@ -3441,6 +3565,7 @@ static NSString *const kLVMetalSource = @
     MTLTextureUsage rw = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
     _fgTex[0] = [self makeTex:w height:h format:MTLPixelFormatRGBA16Float usage:rw];
     _fgTex[1] = [self makeTex:w height:h format:MTLPixelFormatRGBA16Float usage:rw];
+    _fgEdgeScratch=nil;
     _fgMidTex = [self makeTex:w height:h format:MTLPixelFormatRGBA16Float usage:rw];
     if (!_fgTex[0] || !_fgTex[1] || !_fgMidTex) return NO;
 
@@ -4032,20 +4157,24 @@ static NSString *const kLVMetalSource = @
         dispatch2D(warpEnc, _psoFGWarp, targetW, targetH);
         [warpEnc endEncoding];
 
-        // The previous endpoint is no longer sampled after a single warp.
-        // Reuse it only here. Next pair reads currTex and overwrites prevTex.
-        // No allocation, no write to temporal history, no change to originals.
+        // A later warp still needs both originals. Only recycle the previous
+        // endpoint after its last read. A failed scratch allocation is optional.
         id<MTLTexture> outputMid=_fgMidTex;
-        if(plan.extra==1 && _psoEdgeRecovery && prevTex!=currTex && fabsf(fraction-.5f)<.06f){
+        BOOL reuse=n+1==plan.extra;
+        if(!reuse && !_fgEdgeScratch && _psoEdgeRecovery)
+            _fgEdgeScratch=[self makeTex:targetW height:targetH format:MTLPixelFormatRGBA16Float
+                                   usage:MTLTextureUsageShaderRead|MTLTextureUsageShaderWrite];
+        id<MTLTexture> restored=reuse?prevTex:_fgEdgeScratch;
+        if(restored && _psoEdgeRecovery && prevTex!=currTex){
             id<MTLComputeCommandEncoder> edge=[cb computeCommandEncoder];
             if(edge){
                 [edge setTexture:_fgMidTex atIndex:0];
-                [edge setTexture:prevTex atIndex:1];
+                [edge setTexture:restored atIndex:1];
                 [edge setTexture:_fgUiMask[_fgMaskIdx] atIndex:2];
                 [edge setBuffer:scene offset:0 atIndex:0];
                 dispatch2D(edge,_psoEdgeRecovery,targetW,targetH);
                 [edge endEncoding];
-                outputMid=prevTex;
+                outputMid=restored;
             }
         }
         LVImage *mid=[LVImage new];

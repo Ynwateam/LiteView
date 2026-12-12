@@ -25,7 +25,7 @@ open "$RUN/Comparison.html"
 ```
 
 1. **Generate.** `sequence.py` creates three deterministic 90-frame scenes, encodes H.264, packs LV01, and retains masks and clean background plates for scoring. The player receives only LV01.
-2. **Render.** `read.m` runs the actual renderer from `src/Screen.m` and the frozen Guard renderer from `reference/Screen.m` against the same decoded inputs. It requests every insertion and waits for Metal readback. This isolates image quality from live scheduling.
+2. **Render.** `read.m` runs the actual renderer from `src/Screen.m` and the frozen Canopy 3.0 renderer from `reference/Screen.m` against the same decoded inputs. It requests every insertion and waits for Metal readback. This isolates image quality from live scheduling.
 3. **Check.** The runner uses `cmp` on all three full-rate sequences. It checks the central 800 × 512 RGB readbacks. Strides of two and three produce 44 and 58 inserted frames respectively per scene. No extrapolation beyond the last complete pair.
 4. **Score.** `score.py` writes per-frame counts and errors to `build/*.stats` inside the run directory and a summary to `metrics.txt`. Pool the numerator and denominator for leak rates. Average six scores for flicker. The last column of the Metal logs is GPU work time for a submission, not input-to-display latency.
 5. **Inspect.** `gallery.py` embeds ten examples in an offline bilingual HTML file. It includes failures. Compare the surface, gaps and bars with the withheld image. Arrow keys move between examples.

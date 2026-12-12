@@ -1,0 +1,11 @@
+previous window deviation 18.46 frames 77
+motion window deviation 1.042 frames 77
+fuji hold RGB MAE 7.7356 p95 8.522
+fuji previous RGB MAE 3.1482 p95 3.934
+fuji motion RGB MAE 2.4279 p95 2.605
+city hold RGB MAE 7.9256 p95 8.764
+city previous RGB MAE 2.6731 p95 2.934
+city motion RGB MAE 2.2339 p95 2.439
+canyon hold RGB MAE 5.0307 p95 5.666
+canyon previous RGB MAE 1.8359 p95 2.098
+canyon motion RGB MAE 1.5901 p95 1.735

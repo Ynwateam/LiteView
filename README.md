@@ -1,6 +1,6 @@
-![LiteView · FrameGen 3.0 · USB, MetalFX and LiteView TSR](docs/assets/liteview.svg)
+[![LiteView · FrameGen 3.0 | Watch the 30 and 60 fps comparison](docs/assets/motion.jpg)](https://github.com/Ynwateam/LiteView/releases/download/v3.0.0-motion/LiteView-Canopy-Motion-Wide.mp4)
 
-**English** · [Русский](README.ru.md)　 |　 [Download Canopy](https://github.com/Ynwateam/LiteView/releases/tag/v3.0.0-canopy) · [Stable release](https://github.com/Ynwateam/LiteView/releases/tag/v1.2.1) · [Benchmarks](docs/benchmarks.md) · [Build](docs/build.md)
+**English** · [Русский](README.ru.md)　 |　 [Download Motion](https://github.com/Ynwateam/LiteView/releases/tag/v3.0.0-motion) · [Stable release](https://github.com/Ynwateam/LiteView/releases/tag/v1.2.1) · [Benchmarks](docs/benchmarks.md) · [Build](docs/build.md)
 
 # LiteView
 
@@ -8,25 +8,23 @@ Play your Nintendo Switch or Switch Lite on an Apple Silicon Mac over a USB data
 
 | Get started | Download | What you need |
 |---|---|---|
-| **FrameGen 3.0 Canopy** · Mac preview | [Apple Silicon DMG](https://github.com/Ynwateam/LiteView/releases/download/v3.0.0-canopy/LiteView-v3.0.0-canopy-macOS-arm64.dmg) | macOS 26+ recommended for this build. Installs alongside LiteView. |
+| **FrameGen 3.0 · Motion** · Mac preview | [Apple Silicon DMG](https://github.com/Ynwateam/LiteView/releases/download/v3.0.0-motion/LiteView-v3.0.0-motion-macOS-arm64.dmg) | macOS 26+ recommended for this build. Installs alongside LiteView. |
 | **Switch modules and overlay** | [Switch SD kit · v1.2.1](https://github.com/Ynwateam/LiteView/releases/download/v1.2.1/LiteView-v1.2.1-Switch-SD.zip) | Required for live USB. Keep your existing v1.2.1 modules. |
 | **Stable Mac client** | [v1.2.1 DMG](https://github.com/Ynwateam/LiteView/releases/download/v1.2.1/LiteView-v1.2.1-macOS-arm64.dmg) | Previous release for Apple Silicon, macOS 13+. |
 
-## Try Canopy in a minute
+## Try Motion in a minute
 
-1. Drag **LiteView FG 3.0 Hybrid Canopy** from the disk image to Applications. This preview is ad hoc signed and has no Apple notarization. [Verify the download](docs/build.md#verify-the-download) before opening it.
+1. Drag **LiteView FG 3.0 Canopy Motion** from the disk image to Applications. This preview is ad hoc signed and has no Apple notarization. [Verify the download](docs/build.md#verify-the-download) before opening it.
 2. Select **Source → Demo · Dusk** and **Source → Demo input rate → 30 fps**. Press `5` to compare with frame generation off and on. Press `0` to see the rates.
 3. Switch to **Forest** at **20 fps**. Watch the outline of the moving subject, the thin bars and the grass during direction changes. The demo rate setting only affects demos.
 
-### What changes in a generated frame?
+## Three camera pans in 24 seconds
 
-| Guard · previous test build | Canopy · same inputs | Reference · withheld frame |
-|:---:|:---:|:---:|
-| ![Foliage visible through the dark silhouette](docs/assets/dusk-guard-2.png) | ![Canopy preserves more of the dark surface](docs/assets/dusk-canopy-2.png) | ![The true position of the opening and the bars](docs/assets/dusk-guard-1.png) |
+**[Watch in 1080p60](https://github.com/Ynwateam/LiteView/releases/download/v3.0.0-motion/LiteView-Canopy-Motion-Wide.mp4)　·　[Vertical video](https://github.com/Ynwateam/LiteView/releases/download/v3.0.0-motion/LiteView-Canopy-Motion-Telegram.mp4)　·　[How we tested](docs/benchmarks.md)**
 
-**Dusk, frame 83 · 30 → 60 fps.** Look at the upper part of the silhouette. Canopy rejects more of the background, but still loses detail in the opening. [Download ten offline comparisons](https://github.com/Ynwateam/LiteView/releases/download/v3.0.0-canopy/LiteView-Canopy-Comparison.zip) to inspect the full-size crops.
+Watch the cables between rooftops in **Neon**, the lookout tower in **Sunset** and the pagoda windows in **Sakura**. The left panel holds each original for two display intervals. The right panel fills the gap with a frame generated on the Mac. In portrait, the originals are on top. Each scene ends with a half-speed segment.
 
-Across **306 synthesized frames** from three procedural scenes, the share of measurable interior pixels classified as background leaks fell from **2.43% to 0.40%**. The local contrast flicker score fell **30.3%**. Thin parts remain difficult. On an older 12-clip suite, mean RGB error increased **4.4%**. [Methods, timings and limitations →](docs/benchmarks.md)
+**Motion** checks whether neighboring details move together. When both frames support the same shift, the renderer moves those details as a unit. Across 540 intermediate frames from these three pans, mean color error fell **18.4%** relative to the first Canopy release. [Per-scene scores and separate silhouette tests](docs/benchmarks.md)
 
 ## Two separate controls for clarity and motion
 
@@ -40,7 +38,7 @@ Across **306 synthesized frames** from three procedural scenes, the share of mea
 2. For a manual install, merge `atmosphere/` into the SD root and copy `LiteView.ovl` to `switch/.overlays/LiteView.ovl`. In Finder, `⌘⇧.` shows hidden folders. Eject the card before leaving USB storage mode.
 3. Boot Atmosphère. In the LiteView Tesla overlay enable **Stream to Mac**. Connect a data-capable USB cable and choose **Source → USB** in one Mac client. Close the other viewer first if you have two builds open.
 
-The existing console setup was tested on HOS 20.5. Canopy changes the Mac client only. Its release tests used local playback on a Mac. Live USB with this specific build still needs verification.
+The existing console setup was tested on HOS 20.5. Motion changes the Mac client only. Its release tests used local playback on a Mac. Live USB with this specific build still needs verification.
 
 ## Signal path
 

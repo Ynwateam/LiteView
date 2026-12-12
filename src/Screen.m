@@ -2315,6 +2315,57 @@ static NSString *const kLVMetalSource = @
 "    reject*=1.f-max(veto,compact*strong);\n"
 "    return mix(candidate,target,trust*correction*(1.f-reject));\n"
 "}\n"
+"// Look for a common translation across a textured patch at output resolution.\n"
+"// Irregular taps avoid sampling one repeating column of a railing or window.\n"
+"inline float lvPatchCost(texture2d<float, access::sample> a, texture2d<float, access::sample> b,\n"
+"                        float2 center, float2 v, float t, float2 unit) {\n"
+"    constexpr sampler s(coord::normalized, address::clamp_to_edge, filter::nearest);\n"
+"    constexpr float2 taps[] = {float2(0),float2(-4,1),float2(4,-2),float2(2,4),float2(-1,-5),\n"
+"      float2(-6,-4),float2(6,5),float2(-5,6),float2(7,-6),float2(-11,3),float2(10,0),\n"
+"      float2(1,-10),float2(-2,10),float2(12,-8),float2(-9,-7),float2(8,9)};\n"
+"    float2 p=center+round(t*v)*unit, q=p-v*unit;\n"
+"    float sum=0.f;\n"
+"    for(int i=0;i<16;++i){\n"
+"        float2 offset=taps[i]*unit;\n"
+"        float3 err=abs(a.sample(s,p+offset).rgb-b.sample(s,q+offset).rgb);\n"
+"        sum+=min(.24f,dot(err,float3(.30f,.50f,.20f)));\n"
+"    }\n"
+"    return sum/16.f;\n"
+"}\n"
+"kernel void fg_rigid(texture2d<float, access::sample> a [[texture(0)]],\n"
+"                     texture2d<float, access::sample> b [[texture(1)]],\n"
+"                     texture2d<float, access::write> field [[texture(8)]],\n"
+"                     constant float &t [[buffer(0)]],device const float4 *camera [[buffer(1)]],\n"
+"                     uint2 gid [[thread_position_in_grid]]){\n"
+"    if(gid.x>=field.get_width() || gid.y>=field.get_height())return;\n"
+"    float2 dims=float2(a.get_width(),a.get_height()),unit=1.f/dims;\n"
+"    float2 cam=camera[0].xy*dims/camera[2].zw;\n"
+"    float speed=max(abs(cam.x),abs(cam.y));\n"
+"    if(camera[0].w>.5f || speed<1.5f || speed>36.f || camera[0].z<.30f ||\n"
+"       length(camera[1].xy)>.004f || length(camera[1].zw)>1.5f){\n"
+"        field.write(float4(0.f),gid);return;\n"
+"    }\n"
+"    float2 center=(float2(gid)*10.f+5.5f)*unit;\n"
+"    float2 axis=cam/speed;\n"
+"    float still=lvPatchCost(a,b,center,float2(0),t,unit);\n"
+"    if(still<.006f){ field.write(float4(0.f),gid);return; }\n"
+"    float2 best=round(cam);\n"
+"    float low=lvPatchCost(a,b,center,best,t,unit);\n"
+"    float limit=min(40.f,max(16.f,speed*1.65f));\n"
+"    for(float i=2.f;i<=limit;i+=2.f){\n"
+"        float2 v=round(axis*i);\n"
+"        float cost=lvPatchCost(a,b,center,v,t,unit)+.00013f*abs(i-speed);\n"
+"        if(cost<low){low=cost;best=v;}\n"
+"    }\n"
+"    float2 seed=best;\n"
+"    for(int i=0;i<4;i++){\n"
+"        float2 v=seed+float2(i==0?-1:i==1?1:0,i==2?-1:i==3?1:0);\n"
+"        float cost=lvPatchCost(a,b,center,v,t,unit)+.00075f;\n"
+"        if(cost<low){low=cost;best=v;}\n"
+"    }\n"
+"    float trust=(1.f-smoothstep(.009f,.034f,low))*smoothstep(.20f,.66f,1.f-low/still);\n"
+"    field.write(float4(best,trust,low),gid);\n"
+"}\n"
 "kernel void fg_warp_rgba16f(texture2d<float, access::sample> prevTex [[texture(0)]],\n"
 "                            texture2d<float, access::sample> currTex [[texture(1)]],\n"
 "                            texture2d<float, access::sample> fwdFlow [[texture(2)]],\n"
@@ -2323,11 +2374,38 @@ static NSString *const kLVMetalSource = @
 "                            texture2d<float, access::write> outTex [[texture(5)]],\n"
 "                            texture2d<float, access::sample> shortField [[texture(6)]],\n"
 "                            texture2d<float, access::sample> surface [[texture(7)]],\n"
+"                            texture2d<float, access::read> rigid [[texture(8)]],\n"
 "                             constant float &t [[buffer(0)]], constant uint &options [[buffer(2)]],\n"
 "                            device const float4 *camera [[buffer(1)]],\n"
 "                            uint2 gid [[thread_position_in_grid]]) {\n"
 "    uint w=outTex.get_width(),h=outTex.get_height();\n"
 "    if(gid.x>=w || gid.y>=h)return;\n"
+"    if((options&1u) && camera[0].w<.5f){\n"
+"        float4 patch=rigid.read(gid/10u);\n"
+"        if(patch.z>.45f){\n"
+"            constexpr sampler reg(coord::normalized, address::clamp_to_edge, filter::linear);\n"
+"            float2 inv=1.f/float2(w,h),at=(float2(gid)+.5f)*inv;\n"
+"            float2 p=at+t*patch.xy*inv,q=p-patch.xy*inv;\n"
+"            if(all(min(p,q)>=.5f*inv) && all(max(p,q)<=1.f-.5f*inv)){\n"
+"                float3 a=prevTex.sample(reg,p).rgb,b=currTex.sample(reg,q).rgb;\n"
+"                float3 err=abs(a-b);\n"
+"                if(max(err.r,max(err.g,err.b)) < .030f+.110f*patch.z){\n"
+"                    // Matching endpoints behind a glyph or stationary foreground\n"
+"                    // are insufficient evidence to replace the visible surface.\n"
+"                    float3 c=prevTex.sample(reg,at).rgb,d=currTex.sample(reg,at).rgb;\n"
+"                    float2 mask=uiMask.sample(reg,at).rg;\n"
+"                    float2 dc=abs(at-.5f)*float2(w,h);\n"
+"                    bool scope=(options&2u) && max(dc.x,dc.y)<float(h)*.055f+length(patch.xy);\n"
+"                    bool locked=length(c-d)<.064f && length(c-a)>.09f;\n"
+"                    bool ink=mask.g>.22f || (scope && mask.r>.10f);\n"
+"                    if(!ink && !locked){\n"
+"                        outTex.write(float4(mix(a,b,t),1.f),gid);\n"
+"                        return;\n"
+"                    }\n"
+"                }\n"
+"            }\n"
+"        }\n"
+"    }\n"
 // LV_SAMPLE_BEGIN
 "    if(camera[0].w<.5f && camera[5].z>.65f){\n"
 "        constexpr sampler steady(coord::normalized, address::clamp_to_edge, filter::nearest);\n"
@@ -3204,8 +3282,8 @@ static NSString *const kLVMetalSource = @
     id<MTLComputePipelineState> _psoFGVeyraRefine;
     id<MTLComputePipelineState> _psoFGVeyraFill;
     id<MTLComputePipelineState> _psoFGUiMask;
-    id<MTLComputePipelineState> _psoSurface, _psoEdgeRecovery, _psoFGWarp, _psoShortMotion, _psoLayerRefine;
-    id<MTLTexture> _fgShort, _fgLayer, _fgSurface;
+    id<MTLComputePipelineState> _psoRigid, _psoSurface, _psoEdgeRecovery, _psoFGWarp, _psoShortMotion, _psoLayerRefine;
+    id<MTLTexture> _fgShort, _fgLayer, _fgRigid, _fgSurface;
     id<MTLComputePipelineState> _psoPrecleanY;
     id<MTLComputePipelineState> _psoPrecleanUV;
     id<MTLComputePipelineState> _psoSMAAEdges;
@@ -3400,6 +3478,7 @@ static NSString *const kLVMetalSource = @
                 _psoMotionAA = [self makePSO:lib name:@"fg_motion_aa"];
                 _psoLayerRefine = [self makePSO:lib name:@"fg_layer_refine"];
                 _psoShortMotion = [self makePSO:lib name:@"fg_short_motion"];
+                _psoRigid = [self makePSO:lib name:@"fg_rigid"];
                 _psoSurface = [self makePSO:lib name:@"fg_surface"];
                 _psoEdgeRecovery = [self makePSO:lib name:@"fg_recover_edges"];
                 _psoFGWarp = [self makePSO:lib name:@"fg_warp_rgba16f"];
@@ -3558,7 +3637,7 @@ static NSString *const kLVMetalSource = @
 - (BOOL)ensureFrameGenSessionWidth:(int)w height:(int)h sourceWidth:(int)sw sourceHeight:(int)sh {
     if (_fgTex[0] && _fgTex[1] && _fgMidTex && _fgWidth == w && _fgHeight == h && _srcWidth == sw && _srcHeight == sh &&
         _fgLuma[0][0] && _fgLuma[0][4] && _fgFlowFwd[0] && _fgFlowBwd[0] && _fgFlowTmp[0] &&
-        _fgUiMask[0] && _fgUiMask[1] && _fgRefinedTex && _fgShort && _fgSurface && _fgLayer) {
+        _fgUiMask[0] && _fgUiMask[1] && _fgRefinedTex && _fgShort && _fgRigid && _fgSurface && _fgLayer) {
         return YES;
     }
     [self resetFrameGenState];
@@ -3589,8 +3668,9 @@ static NSString *const kLVMetalSource = @
     _fgRefinedTex = [self makeTex:lw[0] height:lh[0] format:MTLPixelFormatRGBA16Float usage:rw];
     _fgShort = [self makeTex:(w+5)/6 height:(h+5)/6 format:MTLPixelFormatRGBA16Float usage:rw];
     _fgLayer = [self makeTex:(w+2)/3 height:(h+2)/3 format:MTLPixelFormatRGBA16Float usage:rw];
+    _fgRigid = [self makeTex:(w+9)/10 height:(h+9)/10 format:MTLPixelFormatRGBA16Float usage:rw];
     _fgSurface = [self makeTex:(w+4)/5 height:(h+4)/5 format:MTLPixelFormatRGBA32Float usage:rw];
-    if (!_fgSurface || !_fgLayer || !_fgShort || !_fgUiMask[0] || !_fgUiMask[1] || !_fgRefinedTex) return NO;
+    if (!_fgRigid || !_fgSurface || !_fgLayer || !_fgShort || !_fgUiMask[0] || !_fgUiMask[1] || !_fgRefinedTex) return NO;
 
     _fgIdx = 0;
     _fgMaskIdx = 0;
@@ -3791,7 +3871,7 @@ static NSString *const kLVMetalSource = @
 - (void)processFrameGen:(LVImage *)frame {
     if(frame.generation!=self.generation)return;
     if (!self.frameGenEnabled ||
-        !_psoCamera || !_psoMotionAA || !_psoSurface || !_psoFGWarp || !_psoLayerRefine || !_psoShortMotion || !_psoFGLumaDown2RGBA || !_psoFGLumaDown2 ||
+        !_psoCamera || !_psoMotionAA || !_psoRigid || !_psoSurface || !_psoFGWarp || !_psoLayerRefine || !_psoShortMotion || !_psoFGLumaDown2RGBA || !_psoFGLumaDown2 ||
         !_psoFGFlowCoarse || !_psoFGFlowRefine || !_psoFGFlowRefineHalf || !_psoFGUiMask) {
         [self resetFrameGenState];
         [self drawFrame:frame drawable:nil];
@@ -4154,6 +4234,8 @@ static NSString *const kLVMetalSource = @
         [warpEnc setBytes:&options length:sizeof(options) atIndex:2];
         [warpEnc setTexture:_fgSurface atIndex:7];
         dispatch2D(warpEnc, _psoSurface, _fgSurface.width, _fgSurface.height);
+        [warpEnc setTexture:_fgRigid atIndex:8];
+        if(options&1u) dispatch2D(warpEnc, _psoRigid, _fgRigid.width, _fgRigid.height);
         dispatch2D(warpEnc, _psoFGWarp, targetW, targetH);
         [warpEnc endEncoding];
 
