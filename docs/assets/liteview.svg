@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1280" height="390" viewBox="0 0 1280 390" role="img" aria-labelledby="name description">
+  <title id="name">LiteView · FrameGen 3.0 Canopy</title>
+  <desc id="description">USB streaming from Switch to Mac. Three frames of a moving landscape with an interpolated view between them.</desc>
+  <defs>
+    <linearGradient id="back" x2="1" y2="0.35"><stop stop-color="#08131e"/><stop offset="1" stop-color="#132c34"/></linearGradient>
+    <linearGradient id="sky" x2="0.14" y2="1"><stop stop-color="#244665"/><stop offset=".52" stop-color="#65c6bd"/><stop offset="1" stop-color="#fae29c"/></linearGradient>
+    <linearGradient id="light"><stop stop-color="#7ff2cc"/><stop offset="1" stop-color="#a8d7fc"/></linearGradient>
+    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse"><circle cx="3" cy="3" r="1" fill="#86d8e6" fill-opacity=".16"/></pattern>
+    <clipPath id="window"><rect width="260" height="218" rx="17"/></clipPath>
+    <path id="pine" d="M0 0L-8 22L-4 20L-13 39L-7 36L-18 59L-9 56L-21 77H21L9 56L18 59L7 36L13 39L4 20L8 22Z"/>
+    <g id="scene">
+      <rect width="370" height="218" fill="url(#sky)"/>
+      <circle cx="205" cy="93" r="38" fill="#fff1ba"/><circle cx="205" cy="93" r="48" stroke="#fff1ba" opacity=".36" fill="none"/>
+      <path d="M0 123L68 62L91 79L112 70L164 115L211 105L244 81L257 84L302 49L370 101V218H0Z" fill="#4a8594"/>
+      <path d="M0 159L91 104L138 125L199 98L268 122L370 77V218H0Z" fill="#266476"/>
+      <path d="M0 153Q62 109 132 147T370 126V218H0Z" fill="#174654"/>
+      <g fill="#174654">
+        <use xlink:href="#pine" x="85" y="74"/><use xlink:href="#pine" x="108" y="92"/><use xlink:href="#pine" x="213" y="115"/><use xlink:href="#pine" x="262" y="91"/><use xlink:href="#pine" x="282" y="75"/>
+      </g>
+      <path d="M0 171L370 151V218H0Z" fill="#338582"/>
+      <path d="M204 164L148 168L207 170L160 179L211 175L183 190L246 172L219 170L243 163Z" fill="#f3d996"/>
+      <g fill="#0c2533">
+        <path d="M0 161Q40 154 146 202L212 207L340 152L370 218H0Z"/>
+        <use xlink:href="#pine" transform="translate(42 31) scale(2.1)"/><use xlink:href="#pine" x="75" y="106"/><use xlink:href="#pine" transform="translate(108 67) scale(1.7)"/><use xlink:href="#pine" x="139" y="127"/><use xlink:href="#pine" transform="translate(302 36) scale(2.2)"/><use xlink:href="#pine" transform="translate(267 68) scale(1.65)"/>
+      </g>
+      <path d="M136 51l7 3 6-5m6-12 5 2 6-4" stroke="#193245" fill="none" stroke-width="1.8"/>
+    </g>
+  </defs>
+  <rect width="1280" height="390" rx="24" fill="url(#back)"/>
+  <rect x="534" width="746" height="390" fill="url(#grid)"/>
+  <g font-family="-apple-system,BlinkMacSystemFont,Arial,sans-serif">
+    <g transform="translate(66 62)" stroke="#77e9c5" fill="none" stroke-width="4" stroke-linejoin="round"><path d="M0 0v28h28M9 0v19h19M18 0v10h10"/></g>
+    <text x="113" y="83" font-size="17" font-weight="600" letter-spacing="3.3" fill="#90efd1">FRAMEGEN 3.0</text>
+    <text x="60" y="191" font-size="100" font-weight="700" letter-spacing="-5" fill="#f3fcff">LiteView</text>
+    <text x="66" y="246" font-size="30" fill="#c6d6e0">Switch to Mac over USB</text>
+    <path d="M66 288h410" stroke="#31505c"/>
+    <text x="66" y="327" font-size="20" font-weight="500" letter-spacing="1.1" fill="url(#light)">H.264　 /　 MetalFX　 /　 LiteView TSR</text>
+    <g transform="translate(562 84)">
+      <g clip-path="url(#window)" opacity=".55"><use xlink:href="#scene"/></g>
+      <rect width="260" height="218" rx="17" stroke="#57989e" fill="none"/>
+    </g>
+    <g transform="translate(965 84)">
+      <g clip-path="url(#window)" opacity=".55"><use xlink:href="#scene" x="-106"/></g>
+      <rect width="260" height="218" rx="17" stroke="#57989e" fill="none"/>
+    </g>
+    <g transform="translate(736 61) scale(1.21)">
+      <rect x="-7" y="-7" width="274" height="232" rx="22" fill="#0c202a"/>
+      <g clip-path="url(#window)"><use xlink:href="#scene" x="-53"/></g>
+      <rect width="260" height="218" rx="17" stroke="#7cf4d5" stroke-width="2" fill="none"/>
+    </g>
+    <path d="M593 350H1191" stroke="#578994" stroke-width="1.6"/>
+    <circle cx="593" cy="350" r="5" fill="#9abac9"/><circle cx="1191" cy="350" r="5" fill="#9abac9"/>
+    <path d="M893 340l10 10-10 10-10-10Z" fill="#85ffda"/>
+  </g>
+</svg>

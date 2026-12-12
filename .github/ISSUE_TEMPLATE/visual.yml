@@ -1,0 +1,28 @@
+name: Image quality or frame pacing
+description: Report visual artifacts, flicker or irregular frame timing. English and Russian are welcome.
+title: "[Video] "
+body:
+  - type: input
+    id: version
+    attributes:
+      label: LiteView build, macOS and Mac model
+      placeholder: Canopy 3.0, macOS 27, Mac mini M4
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Scene and steps
+      description: Which game or demo, what moved, what went wrong, and what did you expect?
+    validations:
+      required: true
+  - type: input
+    id: rates
+    attributes:
+      label: Input resolution, input fps, output fps and display refresh
+      placeholder: 1280 × 720, 30 → 60, 60 Hz
+  - type: textarea
+    id: mode
+    attributes:
+      label: Settings and comparison
+      description: Include FrameGen, TSR, AA and whether the artifact is visible with FrameGen off. Remove personal data from any attachments.

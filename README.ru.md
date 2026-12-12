@@ -1,153 +1,81 @@
+![LiteView · FrameGen 3.0 · USB, MetalFX and LiteView TSR](docs/assets/liteview.svg)
+
+[English](README.md) · **Русский**　 |　 [Скачать Canopy](https://github.com/Ynwateam/LiteView/releases/tag/v3.0.0-canopy) · [Стабильная версия](https://github.com/Ynwateam/LiteView/releases/tag/v1.2.1) · [Замеры](docs/benchmarks.ru.md) · [Сборка](docs/build.md)
+
 # LiteView
 
-[![Latest release](https://img.shields.io/github/v/release/Ynwateam/LiteView)](https://github.com/Ynwateam/LiteView/releases/latest)
-[![Downloads](https://img.shields.io/github/downloads/Ynwateam/LiteView/total)](https://github.com/Ynwateam/LiteView/releases)
-[![macOS 13+ Apple Silicon](https://img.shields.io/badge/macOS-13.0%2B%20Apple%20Silicon-blue)](https://github.com/Ynwateam/LiteView/releases/latest)
+Играйте на Nintendo Switch или Switch Lite с экраном Mac. По одному USB-кабелю на Mac передаются картинка и стереозвук, а обратно на консоль — команды геймпадов, клавиатуры и мыши. Нужны **Atmosphère** на Switch и **Apple Silicon** на Mac. Для встроенных демо достаточно Mac.
 
-[English](README.md) | **Русский**
-
-Низколатентный USB-стриминг экрана и звука с **Nintendo Switch / Switch Lite** (Atmosphère) на **Mac** (Apple Silicon) с аппаратным кодированием **NVENC H.264**, аппаратным декодированием **VideoToolbox**, апскейлом **MetalFX + SMAA + RCAS**, **FrameGen 2×** и передачей геймпадов (включая гироскоп и вибрацию), клавиатуры и мыши обратно на Switch.
-
----
-
-## Быстрая установка (2 минуты)
-
-Скачайте два файла со страницы **[Releases](https://github.com/Ynwateam/LiteView/releases)**:
-
-### 1. Mac — `LiteView-v1.2.1-macOS-arm64.dmg`
-1. Откройте `.dmg` и перетащите **`LiteView.app`** в папку **«Программы» (`Applications`)**.
-2. При первом запуске, если macOS заблокирует неподписанное приложение, выполните в Терминале:
-   ```bash
-   xattr -cr /Applications/LiteView.app
-   ```
-
-### 2. Nintendo Switch — `LiteView-v1.2.1-Switch-SD.zip`
-Распакуйте архив и перенесите файлы на SD-карту одним из двух способов:
-
-- **На Mac через Hekate (`USB Tools → SD Card`) или картридер (проще всего):**
-  1. Запустите **`Install-to-Switch-SD.command`** из распакованного архива — скрипт сам найдёт SD-карту, безопасно объединит `atmosphere` и `switch/.overlays/LiteView.ovl` через `ditto` и предложит извлечь карту.
-  > ⚠️ **Не нажимайте «Заменить» (Replace)** при ручном перетаскивании `atmosphere` в Finder, иначе macOS сотрёт остальное содержимое `/atmosphere` на карте. Используйте только **«Объединить» (Merge)** или скрипт `Install-to-Switch-SD.command`.
-- **Через OpenMTP / DBI (MTP) или Windows:**
-  1. Скопируйте папку `atmosphere` в корень SD-карты (внутри модули `4200000000004C56` и `4200000000004c57`).
-  2. Скопируйте **`LiteView.ovl`** (из корня архива) в `switch/.overlays/LiteView.ovl` на SD-карте. *(Папка `.overlays` начинается с точки и по умолчанию скрыта в OpenMTP и Finder; в Finder её можно показать нажатием `⌘⇧.`, в OpenMTP — опцией «Show Hidden Files».)*
-
-Затем перезагрузите Switch в **Atmosphère**, подключите кабель **USB-C ↔ Mac** и откройте **LiteView**.
-
-> ⚠️ Если на Switch установлен **SysDVR**, отключите в нём USB-стриминг (например, через `ovlSysmodules`), чтобы модули не конфликтовали за USB-интерфейс.
-
----
-
-## Почему LiteView, а не SysDVR?
-
-| Возможность | SysDVR | LiteView |
+| Что установить | Скачать | Совместимость |
 |---|---|---|
-| Видеопоток и разрешение | 720p30 (лимит системного рекодера) | **До 1080p60 H.264** (аппаратный `VIC` → `NVENC`) |
-| Захват HOME Menu и системных апплетов | Нет | **Да** (полноценный H.264 через `liteview_vi`) |
-| Чёткий Tesla-оверлей на стриме | Нет | **Да** (композитинг через VIC с билинейной фильтрацией) |
-| Клиент под Apple Silicon | Кроссплатформенный (без Metal-апскейла) | **Нативный macOS Metal** (`MetalFX Spatial`, `SMAA`, `RCAS`, `OLED`) |
-| Генерация кадров (30 → 60 FPS) | Нет | **FrameGen 2×** (асинхронный GPU optical flow на Apple Silicon) |
-| Обратное управление с Mac | Отдельные сторонние инструменты | **Встроено**: геймпады (+ гироскоп и вибрация) + клавиатура и мышь |
+| **FrameGen 3.0 Canopy** · предварительная версия для Mac | [DMG для Apple Silicon](https://github.com/Ynwateam/LiteView/releases/download/v3.0.0-canopy/LiteView-v3.0.0-canopy-macOS-arm64.dmg) | Рекомендуется macOS 26 или новее. Можно оставить старую версию. |
+| **Модули Switch и оверлей** | [Архив для SD · v1.2.1](https://github.com/Ynwateam/LiteView/releases/download/v1.2.1/LiteView-v1.2.1-Switch-SD.zip) | Для стрима по USB. Если уже стоит v1.2.1, менять файлы на SD не нужно. |
+| **Стабильный клиент Mac** | [DMG v1.2.1](https://github.com/Ynwateam/LiteView/releases/download/v1.2.1/LiteView-v1.2.1-macOS-arm64.dmg) | Прошлый релиз для Apple Silicon, macOS 13 и новее. |
 
----
+## Попробовать за минуту
 
-## Возможности
+1. Откройте DMG и перетащите **LiteView FG 3.0 Hybrid Canopy** в «Программы». У приложения локальная подпись ad hoc, оно не проходило нотариальную проверку Apple. Перед запуском [сверьте SHA-256](docs/build.md#verify-the-download).
+2. Откройте **Источник → Демо · Сумерки**, затем **Источник → Частота входа демо → 30 к/с**. Клавиша `5` переключает генерацию кадров, `0` показывает статистику.
+3. Выберите **Лес** и **20 к/с**. Обратите внимание на контур объекта, тонкие полосы и траву при смене направления. Частота демо не влияет на USB.
 
-- **Switch → Mac (до 1080p60 + стерео 48 кГц)**
-  - Аппаратный захват через `VIC` → `NVENC` (H.264 AVCC) с минимальной нагрузкой на консоль.
-  - Передача игр, **HOME Menu**, системных апплетов и **Tesla-оверлея** в общем потоке H.264.
-  - USB Bulk (`2.0` / `3.0`) блоками до 256 КиБ, звук 48 кГц через `audrec` с lock-free SPSC-буфером на Mac.
-- **Графика и плавность на Mac (Metal)**
-  - Аппаратный декодер **VideoToolbox** + 16-битный конвейер **Metal**: `MetalFX Spatial`, `SMAA`, `RCAS`, профиль `OLED`.
-  - **FrameGen 2×** (шейдерный оптический поток **Veyra Edge-Aegis** с защитой UI и краёв, асинхронно на GPU Apple Silicon).
-  - На нативном входе `1920×1080` в режиме **Ultra M4** темпоральный TAA автоматически обходится (`1080p 1:1 + RCAS`) для максимальной чёткости.
-  - Встроенные **PNG-скриншоты (`⌘S`)** и **запись MP4 (`⌘R`)** со звуком 48 кГц AAC (в `~/Pictures/LiteView` и `~/Movies/LiteView`).
-  - Проверка обновлений **«Проверить обновления…»** прямо из меню приложения и автопереключение с Демо на Switch по USB.
-- **Управление с Mac на Switch**
-  - Поддержка геймпадов (включая **гироскоп/акселерометр**, **вибрацию** через CoreHaptics и настройку **мёртвой зоны стиков 5–30%**).
-  - Эмуляция геймпада клавиатурой и мышью: до **3 клавиш / кнопок мыши / прокрутки колеса** на одно действие, пресеты (`ПК и мышь`, `Классика`), настройка чувствительности и инверсии оси Y мыши.
+### Что меняется в промежуточном кадре
 
----
+| Guard · прошлая тестовая сборка | Canopy · те же входные кадры | Эталон · пропущенный кадр |
+|:---:|:---:|:---:|
+| ![Листва видна сквозь силуэт](docs/assets/dusk-guard-2.png) | ![Canopy лучше сохраняет тёмную поверхность](docs/assets/dusk-canopy-2.png) | ![Реальное положение просвета и полос](docs/assets/dusk-guard-1.png) |
 
-## Требования
+**Сумерки, кадр 83 · 30 → 60 к/с.** Посмотрите на верхнюю часть силуэта. Canopy убирает большую часть проступающей листвы, хотя в узком просвете всё ещё теряется фактура. [Скачайте десять сравнений](https://github.com/Ynwateam/LiteView/releases/download/v3.0.0-canopy/LiteView-Canopy-Comparison.zip), чтобы рассмотреть фрагменты в полном размере.
 
-- **Mac:** Apple Silicon (`arm64`), **macOS 13.0+**.
-- **Switch / Switch Lite:** прошивка **Atmosphère** (проверено на HOS 20.5).
+На **306 сгенерированных кадрах** из трёх синтетических сцен доля проверяемых пикселей внутри силуэта, где проступал фон, снизилась **с 2,43% до 0,40%**. Мерцание локального контраста уменьшилось **на 30,3%**. Тонкие детали пока остаются сложными. На старом наборе из 12 роликов средняя ошибка RGB выросла на 4,4%. [Методика, задержка и ограничения →](docs/benchmarks.ru.md)
 
----
+## Чёткость и плавность настраиваются отдельно
 
-## Управление и горячие клавиши (Mac)
+- **LiteView TSR** объединяет детали соседних кадров при увеличении разрешения. Выберите **Просмотр → Ultra · LiteView TSR (при увеличении)**. Клиент включит Ultra M4 со сглаживанием и отключит Apple Video SR. Пространственное масштабирование MetalFX остаётся в конвейере.
+- **FrameGen 3.0 Hybrid** оценивает движение камеры и объектов, проверяет видимость поверхностей и достраивает на Mac до двух промежуточных кадров. В меню **Просмотр** отдельно включаются компенсация движения камеры, защита силуэта, защита прицела и приоритет задержки.
+- **Как читать статистику.** Из 30 входных кадров за секунду можно получить около 60 на экране. Частота игры на Switch при этом остаётся прежней. Если Mac увеличил 720p до 1080p, по USB по-прежнему приходит 720p.
 
-| Действие | Клавиша / кнопка |
+## Подключить Switch по USB
+
+1. Сделайте резервную копию SD. Распакуйте архив для Switch и подключите карту через картридер или **Hekate → USB Tools → SD Card**. На Mac запустите `Install-to-Switch-SD.command` из архива. При ручном копировании в Finder выбирайте **«Объединить»**. Замена всей папки Atmosphère может удалить другие модули.
+2. При ручной установке объедините папку `atmosphere/` с одноимённой в корне карты и поместите `LiteView.ovl` в `switch/.overlays/`. Скрытые папки в Finder показывает `⌘⇧.`. Извлеките карту перед выходом из режима USB-накопителя.
+3. Загрузите Atmosphère. В оверлее LiteView для Tesla включите **Stream to Mac**. Подключите USB-кабель с передачей данных и выберите **Источник → USB**. Если установлены обе версии, закройте второй клиент перед подключением.
+
+Модули консоли ранее проверяли на HOS 20.5. В релизе Canopy обновился только клиент Mac. Замеры сделаны на локальных демо. На живом стриме со Switch эту сборку ещё предстоит проверить.
+
+## Как проходит сигнал
+
+| Этап | Что происходит |
 |---|---|
-| Захватить клавиатуру и мышь для Switch | **Клик по экрану игры** или `⌘⇧I` / кнопка **Кл./Мышь** |
-| Вернуть курсор на Mac | `Esc` |
-| Настроить клавиши, мышь и геймпад | Кнопка **Управление** в панели окна |
-| Режим **Оригинал** / **Ultra M4** | `1` / `2` |
-| Профиль **OLED Цвета** | `3` |
-| Сглаживание **SMAA** | `4` |
-| Генерация кадров **FrameGen 2×** | `5` |
-| Показать/скрыть **HUD (FPS и битрейт)** | `0` |
-| Сохранить **PNG-скриншот** | `⌘S` |
-| **Запись MP4** (видео + звук) | `⌘R` |
-| Выключить/включить **звук** | `⌘M` или иконка динамика в панели |
-| Нажать **Home** на Switch | `⌘⇧H` или кнопка **Домой** |
-| Полный экран | `⌃⌘F` |
-
----
-
-## Решение проблем (FAQ)
-
-- **macOS пишет, что приложение повреждено / не проверено:** выполните `xattr -cr /Applications/LiteView.app`.
-- **Switch не подключается или не даёт картинку:** убедитесь, что **SysDVR** (режим USB) выключен, а в `atmosphere/contents/` присутствуют обе папки (`4200000000004C56` и `4200000000004c57`) с файлами `flags/boot2.flag`.
-- **Низкий FPS / JPEG вместо H.264 в играх:** проверьте, что установлен модуль `4200000000004c57` (`liteview_vi`) и консоль была перезагружена после копирования файлов.
-- **Логи диагностики на SD-карте Switch:** `/config/liteview/diag.log` и `/config/liteview/vi.log`.
-
----
+| Switch | Захват игр и HOME через VI, наложение Tesla, конвертация в VIC, кодирование H.264 через NVENC, стереозвук 48 кГц |
+| USB | Передача LV01 и обратный канал управления |
+| Mac | Декодирование VideoToolbox, 16-битная обработка Metal, SMAA, MetalFX, восстановление деталей по соседним кадрам и повышение резкости |
+| Управление | Переназначение кнопок, мышь, клавиатура и геймпады, мёртвые зоны стиков, гироскоп и вибрация на совместимых устройствах |
+| Запись | Скриншоты PNG в `~/Pictures/LiteView`, видео MP4 со звуком в `~/Movies/LiteView` |
 
 <details>
-<summary><b>Сборка из исходников и упаковка релиза (для разработчиков)</b></summary>
+<summary><strong>Горячие клавиши и возврат управления</strong></summary>
 
-### Зависимости на Mac
-```bash
-brew install libusb ffmpeg
-```
+| Клавиши | Действие |
+|---|---|
+| `1` / `2` | Оригинал / Ultra M4 |
+| `3` / `4` / `5` | OLED / сглаживание / FrameGen |
+| `0` | Статистика |
+| `⌘⇧I` / `Esc` | Захват клавиатуры и мыши / освобождение курсора |
+| `⌘⇧U` / `⌘⇧H` | Вернуть управление Switch / HOME |
+| `⌘S` / `⌘R` | Скриншот / запись |
+| `⌘M` / `⌃⌘F` | Звук / полный экран |
 
-### Сборка и запуск Mac-приложения
-```bash
-git clone https://github.com/Ynwateam/LiteView.git
-cd LiteView
-./build.sh
-rm -rf /Applications/LiteView.app
-ditto build/LiteView.app /Applications/LiteView.app
-```
-
-### Сборка Switch-компонентов
-Требуется `devkitPro` (`devkitA64`, `libnx`), а для `liteview_vi` — распакованные исходники **Atmosphère 1.11.2** (см. [vi/README.txt](vi/README.txt)):
-```bash
-export DEVKITPRO=/opt/devkitpro
-
-# Основной модуль (4200000000004C56) -> switch/liteview-nx.nsp
-make -C switch
-
-# Tesla-оверлей -> overlay/LiteView.ovl
-make -C overlay
-
-# Модуль liteview_vi (4200000000004c57)
-python3 vi/prepare_atmosphere.py /path/to/Atmosphere-1.11.2
-DEVKITPRO=/opt/devkitpro make -C /path/to/Atmosphere-1.11.2/stratosphere/liteview-vi nx_release
-```
-
-### Сборка релизного `.dmg` и `Switch-SD.zip`
-```bash
-chmod +x tools/package_release.sh
-./tools/package_release.sh v1.2.1
-```
-Готовые артефакты (`LiteView-v1.2.1-macOS-arm64.dmg`, `LiteView-v1.2.1-Switch-SD.zip`, `SHA256SUMS.txt`) появятся в папке `dist/`.
-
-### Локальные тесты на Mac
-```bash
-/Applications/LiteView.app/Contents/MacOS/LiteView --check resources/demo.lv
-/Applications/LiteView.app/Contents/MacOS/LiteView --autotest /tmp/autotest.json
-```
-
+Подключённый геймпад активируется при нажатии кнопки или движении стика. В меню **Управление** можно изменить раскладку или вернуть управление консоли.
 </details>
+
+<details>
+<summary><strong>Что проверить при проблемах с USB или JPEG</strong></summary>
+
+- Если демо работает, а USB нет, проверьте кабель и отключите конкурирующий USB-стрим SysDVR.
+- Если остаётся JPEG, проверьте наличие `exefs.nsp` и `flags/boot2.flag` в обоих каталогах внутри `atmosphere/contents/` — `4200000000004C56` и `4200000000004c57`. После установки перезагрузите консоль.
+- Логи находятся в `config/liteview/diag.log` и `config/liteview/vi.log`. При ошибках изображения укажите сцену, входную частоту, модель Mac и настройки. Уберите личные данные из логов перед публикацией.
+</details>
+
+[Сборка из исходников](docs/build.md) · [Повторить бенчмарк](experiments/canopy/README.md) · [Сообщить об ошибке](https://github.com/Ynwateam/LiteView/issues/new/choose)
+
+Независимый проект сообщества homebrew. Nintendo и Apple не участвуют в разработке.

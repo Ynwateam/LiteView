@@ -1,153 +1,81 @@
+![LiteView · FrameGen 3.0 · USB, MetalFX and LiteView TSR](docs/assets/liteview.svg)
+
+**English** · [Русский](README.ru.md)　 |　 [Download Canopy](https://github.com/Ynwateam/LiteView/releases/tag/v3.0.0-canopy) · [Stable release](https://github.com/Ynwateam/LiteView/releases/tag/v1.2.1) · [Benchmarks](docs/benchmarks.md) · [Build](docs/build.md)
+
 # LiteView
 
-[![Latest release](https://img.shields.io/github/v/release/Ynwateam/LiteView)](https://github.com/Ynwateam/LiteView/releases/latest)
-[![Downloads](https://img.shields.io/github/downloads/Ynwateam/LiteView/total)](https://github.com/Ynwateam/LiteView/releases)
-[![macOS 13+ Apple Silicon](https://img.shields.io/badge/macOS-13.0%2B%20Apple%20Silicon-blue)](https://github.com/Ynwateam/LiteView/releases/latest)
+Play your Nintendo Switch or Switch Lite on an Apple Silicon Mac over a USB data cable. LiteView carries video and stereo sound to the Mac and sends controller, keyboard and mouse input back to the console. It requires **Atmosphère** on the Switch. You can try the Mac renderer offline with the built-in demos.
 
-**English** | [Русский](README.ru.md)
-
-Low-latency USB video & audio streaming from **Nintendo Switch / Switch Lite** (Atmosphère) to **Mac** (Apple Silicon) with hardware **NVENC H.264** encoding, **VideoToolbox** decoding, **MetalFX + SMAA + RCAS** upscaling, **2× FrameGen**, and full **controller (gyro + rumble), keyboard, and mouse** input back to the Switch.
-
----
-
-## Quick Install (2 Minutes)
-
-Download the two release files from **[Releases](https://github.com/Ynwateam/LiteView/releases)**:
-
-### 1. Mac — `LiteView-v1.2.1-macOS-arm64.dmg`
-1. Open the `.dmg` and drag **`LiteView.app`** into **Applications**.
-2. If macOS blocks the unsigned app on first launch, clear the quarantine flag in Terminal:
-   ```bash
-   xattr -cr /Applications/LiteView.app
-   ```
-
-### 2. Nintendo Switch — `LiteView-v1.2.1-Switch-SD.zip`
-Extract the archive and copy it to your Switch SD card using either method:
-
-- **Mac via Hekate (`USB Tools → SD Card`) or SD card reader (easiest):**
-  1. Double-click **`Install-to-Switch-SD.command`** inside the extracted folder — it automatically finds your Switch SD card, safely merges `atmosphere` and `switch/.overlays/LiteView.ovl` via `ditto`, and offers to eject the card.
-  > ⚠️ **Do not click "Replace"** when dragging `atmosphere` manually in Finder, or macOS will wipe existing files inside `/atmosphere`. Always choose **"Merge"** or use `Install-to-Switch-SD.command`.
-- **Via OpenMTP / DBI (MTP) or Windows:**
-  1. Copy the `atmosphere` folder to the root of your SD card (contains sysmodules `4200000000004C56` and `4200000000004c57`).
-  2. Copy **`LiteView.ovl`** (from the archive root) into `switch/.overlays/LiteView.ovl` on your SD card. *(Folders starting with `.` like `.overlays` are hidden by default in Finder and OpenMTP; press `⌘⇧.` in Finder or enable "Show Hidden Files" in OpenMTP.)*
-
-Reboot your Switch into **Atmosphère**, connect a **USB-C ↔ Mac** cable, and launch **LiteView**.
-
-> ⚠️ If you have **SysDVR** installed, disable its USB streaming mode (e.g. via `ovlSysmodules`) so both sysmodules do not compete for the USB interface.
-
----
-
-## Why LiteView instead of SysDVR?
-
-| Feature | SysDVR | LiteView |
+| Get started | Download | What you need |
 |---|---|---|
-| Video stream & resolution | 720p30 (system recorder limit) | **Up to 1080p60 H.264** (`VIC` → `NVENC` hardware pipeline) |
-| HOME Menu & system applets | No | **Yes** (seamless H.264 capture via `liteview_vi`) |
-| Crisp Tesla overlay on stream | No | **Yes** (hardware VIC compositing with bilinear filtering) |
-| Apple Silicon client | Cross-platform (no Metal pipeline) | **Native macOS Metal** (`MetalFX Spatial`, `SMAA`, `RCAS`, `OLED`) |
-| Frame Generation (30 → 60 FPS) | No | **2× FrameGen** (async GPU optical flow on Apple Silicon) |
-| Input back to Switch | Separate tools required | **Built-in**: controllers (+ gyro & CoreHaptics rumble) + KB/Mouse |
+| **FrameGen 3.0 Canopy** · Mac preview | [Apple Silicon DMG](https://github.com/Ynwateam/LiteView/releases/download/v3.0.0-canopy/LiteView-v3.0.0-canopy-macOS-arm64.dmg) | macOS 26+ recommended for this build. Installs alongside LiteView. |
+| **Switch modules and overlay** | [Switch SD kit · v1.2.1](https://github.com/Ynwateam/LiteView/releases/download/v1.2.1/LiteView-v1.2.1-Switch-SD.zip) | Required for live USB. Keep your existing v1.2.1 modules. |
+| **Stable Mac client** | [v1.2.1 DMG](https://github.com/Ynwateam/LiteView/releases/download/v1.2.1/LiteView-v1.2.1-macOS-arm64.dmg) | Previous release for Apple Silicon, macOS 13+. |
 
----
+## Try Canopy in a minute
 
-## Features
+1. Drag **LiteView FG 3.0 Hybrid Canopy** from the disk image to Applications. This preview is ad hoc signed and has no Apple notarization. [Verify the download](docs/build.md#verify-the-download) before opening it.
+2. Select **Source → Demo · Dusk** and **Source → Demo input rate → 30 fps**. Press `5` to compare with frame generation off and on. Press `0` to see the rates.
+3. Switch to **Forest** at **20 fps**. Watch the outline of the moving subject, the thin bars and the grass during direction changes. The demo rate setting only affects demos.
 
-- **Switch → Mac (up to 1080p60 + 48 kHz Stereo)**
-  - Hardware `VIC` → `NVENC` (H.264 AVCC) capture with minimal impact on game GPU shaders.
-  - Captures games, **HOME Menu**, system applets, and **Tesla overlay** in a unified H.264 stream.
-  - USB Bulk (`2.0` / `3.0`) transfers up to 256 KiB per block, plus 48 kHz `audrec` audio with a lock-free SPSC ring buffer on Mac.
-- **Mac Metal Pipeline**
-  - Hardware **VideoToolbox** decoding + 16-bit **Metal** post-processing: `MetalFX Spatial`, `SMAA`, `RCAS`, `OLED` color profile.
-  - **2× FrameGen** (**Veyra Edge-Aegis** GPU optical flow with UI/HUD protection and edge preservation, running asynchronously on Apple Silicon).
-  - Native `1920×1080` input in **Ultra M4** mode automatically bypasses temporal TAA (`1080p 1:1 + RCAS`) for razor-sharp pixels.
-  - Built-in **PNG Screenshots (`⌘S`)** and **MP4 Recording (`⌘R`)** with 48 kHz AAC audio, saved to `~/Pictures/LiteView` and `~/Movies/LiteView`.
-  - In-app **Check for Updates…** via GitHub Releases, plus automatic Demo-to-Switch switching on USB connect.
-- **Controller, Keyboard & Mouse Input**
-  - Pass-through for connected gamepads including **gyroscope/accelerometer**, **rumble** (CoreHaptics / controller haptics), and adjustable **stick deadzone (5–30%)**.
-  - Keyboard & mouse controller emulation: up to **3 keys / mouse buttons / scroll wheel** bindings per Switch button, presets (`PC & Mouse`, `Classic`), adjustable mouse sensitivity and Y-axis inversion.
+### What changes in a generated frame?
 
----
+| Guard · previous test build | Canopy · same inputs | Reference · withheld frame |
+|:---:|:---:|:---:|
+| ![Foliage visible through the dark silhouette](docs/assets/dusk-guard-2.png) | ![Canopy preserves more of the dark surface](docs/assets/dusk-canopy-2.png) | ![The true position of the opening and the bars](docs/assets/dusk-guard-1.png) |
 
-## Requirements
+**Dusk, frame 83 · 30 → 60 fps.** Look at the upper part of the silhouette. Canopy rejects more of the background, but still loses detail in the opening. [Download ten offline comparisons](https://github.com/Ynwateam/LiteView/releases/download/v3.0.0-canopy/LiteView-Canopy-Comparison.zip) to inspect the full-size crops.
 
-- **Mac:** Apple Silicon (`arm64`), **macOS 13.0+**.
-- **Switch / Switch Lite:** **Atmosphère** (tested on HOS 20.5).
+Across **306 synthesized frames** from three procedural scenes, the share of measurable interior pixels classified as background leaks fell from **2.43% to 0.40%**. The local contrast flicker score fell **30.3%**. Thin parts remain difficult. On an older 12-clip suite, mean RGB error increased **4.4%**. [Methods, timings and limitations →](docs/benchmarks.md)
 
----
+## Two separate controls for clarity and motion
 
-## Controls & Shortcuts (Mac)
+- **LiteView TSR** combines detail from successive frames when scaling up in Ultra M4. Find it under **View → Ultra · LiteView TSR (upscaling)**. Selecting it enables AA and switches off Apple Video SR. The MetalFX spatial pass remains part of the pipeline.
+- **FrameGen 3.0 Hybrid** estimates camera and object motion, checks visibility and synthesizes intermediate views on the Mac. It can add up to two frames between inputs. Turn compensation, foreground protection, crosshair protection and latency priority are separate controls in **View**.
+- **Read the HUD carefully.** A 30 fps input can produce about 60 displayed frames per second. The game still updates at the console rate. A 720p input scaled to 1080p is still a 720p stream.
 
-| Action | Shortcut / Button |
+## Set up live USB
+
+1. Back up your SD card. Extract the **Switch SD kit**. On a Mac, mount the card in a reader or in Hekate under **USB Tools → SD Card**. Run `Install-to-Switch-SD.command` from the extracted kit. **Merge existing folders** if copying manually. Replacing the Atmosphère directory can remove other modules.
+2. For a manual install, merge `atmosphere/` into the SD root and copy `LiteView.ovl` to `switch/.overlays/LiteView.ovl`. In Finder, `⌘⇧.` shows hidden folders. Eject the card before leaving USB storage mode.
+3. Boot Atmosphère. In the LiteView Tesla overlay enable **Stream to Mac**. Connect a data-capable USB cable and choose **Source → USB** in one Mac client. Close the other viewer first if you have two builds open.
+
+The existing console setup was tested on HOS 20.5. Canopy changes the Mac client only. Its release tests used local playback on a Mac. Live USB with this specific build still needs verification.
+
+## Signal path
+
+| Stage | Implementation |
 |---|---|
-| Capture keyboard & mouse for Switch | **Click game view** or `⌘⇧I` / **KB/Mouse** button |
-| Release cursor back to Mac | `Esc` |
-| Configure bindings, mouse & gamepad | **Controls** button in toolbar |
-| **Original** / **Ultra M4** mode | `1` / `2` |
-| **OLED Colors** profile | `3` |
-| **SMAA** anti-aliasing | `4` |
-| **2× FrameGen** | `5` |
-| Toggle **HUD (FPS & bitrate)** | `0` |
-| Save **PNG Screenshot** | `⌘S` |
-| **Record MP4** (video + audio) | `⌘R` |
-| Mute / unmute **audio** | `⌘M` or speaker icon |
-| Press **Home** on Switch | `⌘⇧H` or **Home** button |
-| Fullscreen | `⌃⌘F` |
-
----
-
-## Troubleshooting (FAQ)
-
-- **macOS says the app is damaged or unverified:** run `xattr -cr /Applications/LiteView.app`.
-- **Switch won't connect or shows no video:** make sure **SysDVR** USB streaming is disabled and both `4200000000004C56` and `4200000000004c57` exist in `atmosphere/contents/` with `flags/boot2.flag`.
-- **Low FPS / JPEG fallback in games:** verify `4200000000004c57` (`liteview_vi`) is installed and reboot the console.
-- **Switch diagnostic logs:** `/config/liteview/diag.log` and `/config/liteview/vi.log` on the SD card.
-
----
+| Switch | VI capture for games and HOME, Tesla compositing, VIC conversion, NVENC H.264 and 48 kHz stereo |
+| USB | LV01 over bulk transfers, with input reports in the other direction |
+| Mac | VideoToolbox decode, 16-bit Metal processing, SMAA, MetalFX, temporal reconstruction and sharpening |
+| Controls | Remappable keyboard, mouse and gamepads, stick deadzones, motion and rumble on supported devices |
+| Capture | PNG screenshots in `~/Pictures/LiteView` and MP4 recordings with audio in `~/Movies/LiteView` |
 
 <details>
-<summary><b>Building from Source & Packaging Releases (Developers)</b></summary>
+<summary><strong>Keyboard shortcuts and controller handoff</strong></summary>
 
-### Mac Dependencies
-```bash
-brew install libusb ffmpeg
-```
+| Shortcut | Action |
+|---|---|
+| `1` / `2` | Original / Ultra M4 |
+| `3` / `4` / `5` | OLED colors / anti-aliasing / FrameGen |
+| `0` | Statistics |
+| `⌘⇧I` / `Esc` | Capture keyboard and mouse / release cursor |
+| `⌘⇧U` / `⌘⇧H` | Return controls to Switch / HOME |
+| `⌘S` / `⌘R` | Screenshot / toggle recording |
+| `⌘M` / `⌃⌘F` | Mute / full screen |
 
-### Build & Run Mac App
-```bash
-git clone https://github.com/Ynwateam/LiteView.git
-cd LiteView
-./build.sh
-rm -rf /Applications/LiteView.app
-ditto build/LiteView.app /Applications/LiteView.app
-```
-
-### Build Switch Components
-Requires `devkitPro` (`devkitA64`, `libnx`), and for `liteview_vi`, extracted **Atmosphère 1.11.2** sources (see [vi/README.txt](vi/README.txt)):
-```bash
-export DEVKITPRO=/opt/devkitpro
-
-# Main sysmodule (4200000000004C56) -> switch/liteview-nx.nsp
-make -C switch
-
-# Tesla overlay -> overlay/LiteView.ovl
-make -C overlay
-
-# liteview_vi sysmodule (4200000000004c57)
-python3 vi/prepare_atmosphere.py /path/to/Atmosphere-1.11.2
-DEVKITPRO=/opt/devkitpro make -C /path/to/Atmosphere-1.11.2/stratosphere/liteview-vi nx_release
-```
-
-### Package Release `.dmg` and `Switch-SD.zip`
-```bash
-chmod +x tools/package_release.sh
-./tools/package_release.sh v1.2.1
-```
-Outputs `dist/LiteView-v1.2.1-macOS-arm64.dmg`, `dist/LiteView-v1.2.1-Switch-SD.zip`, and `dist/SHA256SUMS.txt`.
-
-### Local Self-Tests on Mac
-```bash
-/Applications/LiteView.app/Contents/MacOS/LiteView --check resources/demo.lv
-/Applications/LiteView.app/Contents/MacOS/LiteView --autotest /tmp/autotest.json
-```
-
+A paired gamepad claims a slot on button or stick input. Use **Controls** to edit bindings or return control to the handheld.
 </details>
+
+<details>
+<summary><strong>USB, JPEG fallback and troubleshooting</strong></summary>
+
+- If the demo works but USB does not, check the cable and disable competing USB streaming in SysDVR.
+- If the stream stays on JPEG, check both `atmosphere/contents/4200000000004C56` and `4200000000004c57` for `exefs.nsp` and `flags/boot2.flag`. Reboot after installation.
+- Switch logs are in `config/liteview/diag.log` and `config/liteview/vi.log`. For visual bugs, include the scene, input rate, Mac model and which settings reproduce the issue. Remove personal data before sharing logs.
+</details>
+
+[Build from source](docs/build.md) · [Reproduce the benchmark](experiments/canopy/README.md) · [Report an issue](https://github.com/Ynwateam/LiteView/issues/new/choose)
+
+Independent homebrew project. No affiliation with Nintendo or Apple.

@@ -1,0 +1,27 @@
+name: Console, USB, audio or controls
+description: Report a connection or device issue. English and Russian are welcome.
+title: "[Device] "
+body:
+  - type: input
+    id: versions
+    attributes:
+      label: Mac model, macOS, LiteView client and SD kit versions
+    validations:
+      required: true
+  - type: input
+    id: console
+    attributes:
+      label: Console model, HOS and Atmosphère versions
+  - type: textarea
+    id: steps
+    attributes:
+      label: Expected behavior, actual behavior and steps
+      description: Mention cable or hub, controllers, whether demos work and what the USB HUD shows.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant lines from diag.log or vi.log
+      description: Remove names, home paths, serial numbers and other personal data first.
+      render: text
