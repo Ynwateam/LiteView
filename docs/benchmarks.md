@@ -1,4 +1,22 @@
-# FrameGen 3.0 · Motion
+# FrameGen 3.0 · Steady 3008
+
+[Русский](benchmarks.ru.md) · [Reproduce the tests](../experiments/steady/README.md) · [Per-scene scores](../experiments/steady/results/suite.txt) · [Playback runs](../experiments/steady/results/playback.txt)
+
+## Steady compared with Motion
+
+| Lower is better | Motion | Steady |
+|---|---:|---:|
+| Local contrast flicker across three pans, 540 insertions | 0.3283 | 0.1983 |
+| Mean RGB error across nine scenes, 918 insertions | 9.096 | 9.077 |
+| Longest detected gap in a wire | 10 px | 2 px |
+| Background leakage inside moving subjects | 0.4009% | 0.3896% |
+| Leakage on fine parts of moving subjects | 24.69% | 23.45% |
+
+In local Mac replays Steady averaged 58.60 fps from 20 fps input and 59.29 fps from 30 fps input. Median time from client arrival to presentation of an original rose by about 4 ms. All 158 image quality checks passed. Thin details and moving outlines can still break up. Live USB remains unverified for this build.
+
+The videos were captured on the preceding Steady iteration. All five measured scores for each of the 540 pan insertions matched in build 3008.
+
+## Archive · Motion and Canopy
 
 [Русский](benchmarks.ru.md) · [Run the pans](../experiments/motion/README.md) · [Raw scores](../experiments/motion/results.txt) · [Silhouette suite](../experiments/canopy/README.md)
 

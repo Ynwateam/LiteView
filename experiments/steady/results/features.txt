@@ -1,0 +1,8 @@
+base tower 2 wire lost %, max gap px, reticle lost % worst, extra %, subtitle MAE [2.490000e-03 3.000000e+00 4.402520e+00 1.420000e-03 1.189349e+01]
+shield tower 2 wire lost %, max gap px, reticle lost % worst, extra %, subtitle MAE [0.000000e+00 0.000000e+00 6.289300e-01 1.420000e-03 1.188247e+01]
+base tower 3 wire lost %, max gap px, reticle lost % worst, extra %, subtitle MAE [6.049000e-02 1.000000e+01 2.531650e+00 4.310000e-03 1.126774e+01]
+shield tower 3 wire lost %, max gap px, reticle lost % worst, extra %, subtitle MAE [1.512000e-02 2.000000e+00 1.265820e+00 4.310000e-03 1.125714e+01]
+base skyline 2 wire lost %, max gap px, reticle lost % worst, extra %, subtitle MAE [0.000000e+00 0.000000e+00 5.833330e+00 4.260000e-03 1.437109e+01]
+shield skyline 2 wire lost %, max gap px, reticle lost % worst, extra %, subtitle MAE [0.000000e+00 0.000000e+00 5.000000e+00 4.260000e-03 1.437111e+01]
+base skyline 3 wire lost %, max gap px, reticle lost % worst, extra %, subtitle MAE [4.600000e-02 8.000000e+00 2.061860e+00 1.080000e-03 1.493421e+01]
+shield skyline 3 wire lost %, max gap px, reticle lost % worst, extra %, subtitle MAE [1.008000e-02 2.000000e+00 1.438850e+00 1.080000e-03 1.493152e+01]

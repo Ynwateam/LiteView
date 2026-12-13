@@ -1,6 +1,6 @@
-[![LiteView · FrameGen 3.0 | Watch the 30 and 60 fps comparison](docs/assets/motion.jpg)](https://github.com/Ynwateam/LiteView/releases/download/v3.0.0-motion/LiteView-Canopy-Motion-Wide.mp4)
+[![LiteView · FrameGen 3.0 | Watch the 30 and 60 fps comparison](docs/assets/motion.jpg)](https://github.com/Ynwateam/LiteView/releases/download/v3.0.0-steady/LiteView-Steady-Wide.mp4)
 
-**English** · [Русский](README.ru.md)　 |　 [Download Motion](https://github.com/Ynwateam/LiteView/releases/tag/v3.0.0-motion) · [Stable release](https://github.com/Ynwateam/LiteView/releases/tag/v1.2.1) · [Benchmarks](docs/benchmarks.md) · [Build](docs/build.md)
+**English** · [Русский](README.ru.md)　 |　 [Download Steady](https://github.com/Ynwateam/LiteView/releases/tag/v3.0.0-steady) · [Stable release](https://github.com/Ynwateam/LiteView/releases/tag/v1.2.1) · [Benchmarks](docs/benchmarks.md) · [Build](docs/build.md)
 
 # LiteView
 
@@ -8,23 +8,23 @@ Play your Nintendo Switch or Switch Lite on an Apple Silicon Mac over a USB data
 
 | Get started | Download | What you need |
 |---|---|---|
-| **FrameGen 3.0 · Motion** · Mac preview | [Apple Silicon DMG](https://github.com/Ynwateam/LiteView/releases/download/v3.0.0-motion/LiteView-v3.0.0-motion-macOS-arm64.dmg) | macOS 26+ recommended for this build. Installs alongside LiteView. |
+| **FrameGen 3.0 · Steady** · Mac preview | [Apple Silicon DMG](https://github.com/Ynwateam/LiteView/releases/download/v3.0.0-steady/LiteView-v3.0.0-steady-macOS-arm64.dmg) | Use macOS 26 or later. Installs alongside LiteView. |
 | **Switch modules and overlay** | [Switch SD kit · v1.2.1](https://github.com/Ynwateam/LiteView/releases/download/v1.2.1/LiteView-v1.2.1-Switch-SD.zip) | Required for live USB. Keep your existing v1.2.1 modules. |
 | **Stable Mac client** | [v1.2.1 DMG](https://github.com/Ynwateam/LiteView/releases/download/v1.2.1/LiteView-v1.2.1-macOS-arm64.dmg) | Previous release for Apple Silicon, macOS 13+. |
 
-## Try Motion in a minute
+## Try Steady in a minute
 
-1. Drag **LiteView FG 3.0 Canopy Motion** from the disk image to Applications. This preview is ad hoc signed and has no Apple notarization. [Verify the download](docs/build.md#verify-the-download) before opening it.
+1. Drag **LiteView FG 3.0 Steady 3008** from the disk image to Applications. This preview is ad hoc signed and has no Apple notarization. [Verify the download](docs/build.md#verify-the-download) before opening it.
 2. Select **Source → Demo · Dusk** and **Source → Demo input rate → 30 fps**. Press `5` to compare with frame generation off and on. Press `0` to see the rates.
 3. Switch to **Forest** at **20 fps**. Watch the outline of the moving subject, the thin bars and the grass during direction changes. The demo rate setting only affects demos.
 
 ## Three camera pans in 24 seconds
 
-**[Watch in 1080p60](https://github.com/Ynwateam/LiteView/releases/download/v3.0.0-motion/LiteView-Canopy-Motion-Wide.mp4)　·　[Vertical video](https://github.com/Ynwateam/LiteView/releases/download/v3.0.0-motion/LiteView-Canopy-Motion-Telegram.mp4)　·　[How we tested](docs/benchmarks.md)**
+**[Watch in 1080p60](https://github.com/Ynwateam/LiteView/releases/download/v3.0.0-steady/LiteView-Steady-Wide.mp4)　·　[Vertical video](https://github.com/Ynwateam/LiteView/releases/download/v3.0.0-steady/LiteView-Steady-Telegram.mp4)　·　[How we tested](docs/benchmarks.md)**
 
 Watch the cables between rooftops in **Neon**, the lookout tower in **Sunset** and the pagoda windows in **Sakura**. The left panel holds each original for two display intervals. The right panel fills the gap with a frame generated on the Mac. In portrait, the originals are on top. Each scene ends with a half-speed segment.
 
-**Motion** checks whether neighboring details move together. When both frames support the same shift, the renderer moves those details as a unit. Across 540 intermediate frames from these three pans, mean color error fell **18.4%** relative to the first Canopy release. [Per-scene scores and separate silhouette tests](docs/benchmarks.md)
+**Steady** keeps fine lines together during camera pans and checks motion at the edge of moving subjects. Local contrast flicker fell **39.6%** across three controlled pans compared with Motion. Mean color error fell **0.2%** across nine more complex scenes. [Compare quality and playback latency](docs/benchmarks.md)
 
 ## Two separate controls for clarity and motion
 
@@ -38,7 +38,7 @@ Watch the cables between rooftops in **Neon**, the lookout tower in **Sunset** a
 2. For a manual install, merge `atmosphere/` into the SD root and copy `LiteView.ovl` to `switch/.overlays/LiteView.ovl`. In Finder, `⌘⇧.` shows hidden folders. Eject the card before leaving USB storage mode.
 3. Boot Atmosphère. In the LiteView Tesla overlay enable **Stream to Mac**. Connect a data-capable USB cable and choose **Source → USB** in one Mac client. Close the other viewer first if you have two builds open.
 
-The existing console setup was tested on HOS 20.5. Motion changes the Mac client only. Its release tests used local playback on a Mac. Live USB with this specific build still needs verification.
+The existing console setup was tested on HOS 20.5. Steady changes the Mac client only. Its release tests used local playback on a Mac. Live USB with this specific build still needs verification.
 
 ## Signal path
 

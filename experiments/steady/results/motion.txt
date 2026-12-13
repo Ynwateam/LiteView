@@ -1,0 +1,7 @@
+canyon base n, RGB MAE, >65%, flicker, fl99, contrast bias 180 [1.59009 0.32377 0.30803 4.89573 0.18283]
+canyon steady n, RGB MAE, >65%, flicker, fl99, contrast bias 180 [1.44536 0.1702  0.19487 2.45776 0.1398 ]
+city base n, RGB MAE, >65%, flicker, fl99, contrast bias 180 [2.23388 0.33646 0.36771 4.7942  0.50562]
+city steady n, RGB MAE, >65%, flicker, fl99, contrast bias 180 [2.05087 0.20271 0.24443 2.04368 0.38849]
+fuji base n, RGB MAE, >65%, flicker, fl99, contrast bias 180 [2.42789 0.37266 0.3091  3.20849 0.01406]
+fuji steady n, RGB MAE, >65%, flicker, fl99, contrast bias 180 [ 2.17027  0.1814   0.15551  1.56575 -0.03626]
+windows [1.0417132  0.96847132]

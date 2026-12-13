@@ -1,6 +1,6 @@
-[![LiteView · FrameGen 3.0 | Смотреть сравнение 30 и 60 к/с](docs/assets/motion.jpg)](https://github.com/Ynwateam/LiteView/releases/download/v3.0.0-motion/LiteView-Canopy-Motion-Wide.mp4)
+[![LiteView · FrameGen 3.0 | Смотреть сравнение 30 и 60 к/с](docs/assets/motion.jpg)](https://github.com/Ynwateam/LiteView/releases/download/v3.0.0-steady/LiteView-Steady-Wide.mp4)
 
-[English](README.md) · **Русский**　 |　 [Скачать Motion](https://github.com/Ynwateam/LiteView/releases/tag/v3.0.0-motion) · [Стабильная версия](https://github.com/Ynwateam/LiteView/releases/tag/v1.2.1) · [Замеры](docs/benchmarks.ru.md) · [Сборка](docs/build.md)
+[English](README.md) · **Русский**　 |　 [Скачать Steady](https://github.com/Ynwateam/LiteView/releases/tag/v3.0.0-steady) · [Стабильная версия](https://github.com/Ynwateam/LiteView/releases/tag/v1.2.1) · [Замеры](docs/benchmarks.ru.md) · [Сборка](docs/build.md)
 
 # LiteView
 
@@ -8,23 +8,23 @@
 
 | Что установить | Скачать | Совместимость |
 |---|---|---|
-| **FrameGen 3.0 · Motion** · предварительная версия для Mac | [DMG для Apple Silicon](https://github.com/Ynwateam/LiteView/releases/download/v3.0.0-motion/LiteView-v3.0.0-motion-macOS-arm64.dmg) | Рекомендуется macOS 26 или новее. Можно оставить старую версию. |
+| **FrameGen 3.0 · Steady** · предварительная версия для Mac | [DMG для Apple Silicon](https://github.com/Ynwateam/LiteView/releases/download/v3.0.0-steady/LiteView-v3.0.0-steady-macOS-arm64.dmg) | Для macOS 26 и новее. Можно оставить старую версию. |
 | **Модули Switch и оверлей** | [Архив для SD · v1.2.1](https://github.com/Ynwateam/LiteView/releases/download/v1.2.1/LiteView-v1.2.1-Switch-SD.zip) | Для стрима по USB. Если уже стоит v1.2.1, менять файлы на SD не нужно. |
 | **Стабильный клиент Mac** | [DMG v1.2.1](https://github.com/Ynwateam/LiteView/releases/download/v1.2.1/LiteView-v1.2.1-macOS-arm64.dmg) | Прошлый релиз для Apple Silicon, macOS 13 и новее. |
 
 ## Попробовать за минуту
 
-1. Откройте DMG и перетащите **LiteView FG 3.0 Canopy Motion** в «Программы». У приложения локальная подпись ad hoc, оно не проходило нотариальную проверку Apple. Перед запуском [сверьте SHA-256](docs/build.md#verify-the-download).
+1. Откройте DMG и перетащите **LiteView FG 3.0 Steady 3008** в «Программы». У приложения локальная подпись ad hoc, оно не проходило нотариальную проверку Apple. Перед запуском [сверьте SHA-256](docs/build.md#verify-the-download).
 2. Откройте **Источник → Демо · Сумерки**, затем **Источник → Частота входа демо → 30 к/с**. Клавиша `5` переключает генерацию кадров, `0` показывает статистику.
 3. Выберите **Лес** и **20 к/с**. Обратите внимание на контур объекта, тонкие полосы и траву при смене направления. Частота демо не влияет на USB.
 
 ## Три панорамы за 24 секунды
 
-**[Смотреть в 1080p60](https://github.com/Ynwateam/LiteView/releases/download/v3.0.0-motion/LiteView-Canopy-Motion-Wide.mp4)　·　[Вертикальный ролик](https://github.com/Ynwateam/LiteView/releases/download/v3.0.0-motion/LiteView-Canopy-Motion-Telegram.mp4)　·　[Методика](docs/benchmarks.ru.md)**
+**[Смотреть в 1080p60](https://github.com/Ynwateam/LiteView/releases/download/v3.0.0-steady/LiteView-Steady-Wide.mp4)　·　[Вертикальный ролик](https://github.com/Ynwateam/LiteView/releases/download/v3.0.0-steady/LiteView-Steady-Telegram.mp4)　·　[Методика](docs/benchmarks.ru.md)**
 
 В ролике **Закат**, **Неон** и **Сакура**. Слева идут 30 исходных кадров в секунду, справа LiteView достраивает ещё 30. В вертикальном ролике исходник сверху. В конце каждой сцены скорость снижена вдвое. Посмотрите на провода между крышами и ряды окон пагоды.
 
-**Motion** проверяет, совпадает ли движение нескольких деталей на небольшом участке. Если соседние кадры подтверждают сдвиг, детали перемещаются вместе. На 540 промежуточных кадрах трёх панорам средняя ошибка цвета снизилась на **18,4%** относительно первой Canopy. [Результаты по сценам и проверка силуэтов](docs/benchmarks.ru.md)
+**Steady** сохраняет тонкие линии при поворотах камеры и отдельно проверяет движение на границе персонажа. На трёх панорамах мерцание локального контраста снизилось на **39,6%** относительно Motion. В девяти более сложных сценах средняя ошибка цвета снизилась на **0,2%**. [Сравнение с Motion и замеры задержки](docs/benchmarks.ru.md)
 
 ## Чёткость и плавность настраиваются отдельно
 
@@ -38,7 +38,7 @@
 2. При ручной установке объедините папку `atmosphere/` с одноимённой в корне карты и поместите `LiteView.ovl` в `switch/.overlays/`. Скрытые папки в Finder показывает `⌘⇧.`. Извлеките карту перед выходом из режима USB-накопителя.
 3. Загрузите Atmosphère. В оверлее LiteView для Tesla включите **Stream to Mac**. Подключите USB-кабель с передачей данных и выберите **Источник → USB**. Если установлены обе версии, закройте второй клиент перед подключением.
 
-Модули консоли ранее проверяли на HOS 20.5. В релизе Motion обновился только клиент Mac. Замеры сделаны на локальных демо. На живом стриме со Switch эту сборку ещё предстоит проверить.
+Модули консоли ранее проверяли на HOS 20.5. В релизе Steady обновился только клиент Mac. Замеры сделаны на локальных демо. На живом стриме со Switch эту сборку ещё предстоит проверить.
 
 ## Как проходит сигнал
 

@@ -1,0 +1,8 @@
+base tower 2 wire mean, worst run, ink mean, extra, subtitle [2.4920000e-03 3.0000000e+00 2.1277100e-01 1.4200000e-03 1.1893495e+01] missing arm frames 0 lost from endpoints 10 / 7284
+shield tower 2 wire mean, worst run, ink mean, extra, subtitle [0.0000000e+00 0.0000000e+00 4.2446000e-02 1.4200000e-03 1.1882474e+01] missing arm frames 0 lost from endpoints 1 / 7284
+base tower 3 wire mean, worst run, ink mean, extra, subtitle [6.048900e-02 1.000000e+01 2.767920e-01 4.310000e-03 1.126774e+01] missing arm frames 0 lost from endpoints 12 / 9598
+shield tower 3 wire mean, worst run, ink mean, extra, subtitle [1.5124000e-02 2.0000000e+00 7.5069000e-02 4.3100000e-03 1.1257143e+01] missing arm frames 0 lost from endpoints 2 / 9598
+base skyline 2 wire mean, worst run, ink mean, extra, subtitle [0.0000000e+00 0.0000000e+00 3.7916900e-01 4.2610000e-03 1.4371094e+01] missing arm frames 0 lost from endpoints 20 / 6458
+shield skyline 2 wire mean, worst run, ink mean, extra, subtitle [0.0000000e+00 0.0000000e+00 1.5682000e-01 4.2610000e-03 1.4371114e+01] missing arm frames 0 lost from endpoints 7 / 6458
+base skyline 3 wire mean, worst run, ink mean, extra, subtitle [4.5998000e-02 8.0000000e+00 1.9406700e-01 1.0780000e-03 1.4934213e+01] missing arm frames 0 lost from endpoints 14 / 8558
+shield skyline 3 wire mean, worst run, ink mean, extra, subtitle [1.0076000e-02 2.0000000e+00 1.2668200e-01 1.0780000e-03 1.4931519e+01] missing arm frames 0 lost from endpoints 7 / 8558

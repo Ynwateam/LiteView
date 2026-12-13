@@ -1,0 +1,48 @@
+base-foreground-2 7.388 0.889 8.776 2.445 1.499 18.356 21.91
+shield-foreground-2 7.388 0.889 8.779 2.446 1.5 18.191 21.119
+base-foreground-3 8.668 1.256 9.093 2.83 1.431 14.308 23.385
+shield-foreground-3 8.669 1.255 9.088 2.83 1.432 15.865 26.787
+base-dusk-2 8.117 0.719 5.73 10.203 1.814 14.425 17.238
+shield-dusk-2 8.111 0.718 5.728 10.203 1.813 16.062 18.282
+base-dusk-3 14.944 2.883 8.758 10.961 2.175 13.804 19.403
+shield-dusk-3 14.93 2.88 8.738 10.961 2.174 14.548 20.318
+base-dusk-2 core thin % [ 0.706 25.634] flicker 11.19 ratio 0.926 mean core rim thin bg full bad% [ 2.91  9.68 15.66 11.4   9.66  1.34] worst [ 5  1 41]
+shield-dusk-2 core thin % [ 0.703 24.893] flicker 11.19 ratio 0.926 mean core rim thin bg full bad% [ 2.91  9.66 15.36 11.4   9.65  1.34] worst [ 5  1 41]
+base-dusk-3 core thin % [ 1.132 25.62 ] flicker 12.32 ratio 0.933 mean core rim thin bg full bad% [ 3.24 11.44 17.29 20.62 16.52  4.51] worst [46 40  1]
+shield-dusk-3 core thin % [ 1.1   24.383] flicker 12.32 ratio 0.933 mean core rim thin bg full bad% [ 3.22 11.18 16.8  20.62 16.49  4.5 ] worst [41 40  1]
+base-canyon-2 7.578 0.546 5.847 6.522 1.915 14.734 19.004
+shield-canyon-2 7.574 0.546 5.834 6.522 1.915 14.522 19.353
+base-canyon-3 14.354 2.353 9.31 7.428 2.083 14.362 20.662
+shield-canyon-3 14.337 2.35 9.297 7.428 2.08 15.544 22.132
+base-canyon-2 core thin % [ 0.173 28.688] flicker 10.71 ratio 0.934 mean core rim thin bg full bad% [ 3.19 11.09 17.15 10.64  9.21  1.24] worst [73 51 47]
+shield-canyon-2 core thin % [ 0.168 28.434] flicker 10.71 ratio 0.934 mean core rim thin bg full bad% [ 3.19 10.91 17.07 10.64  9.2   1.24] worst [51 73 47]
+base-canyon-3 core thin % [ 0.275 34.421] flicker 11.22 ratio 0.936 mean core rim thin bg full bad% [ 3.29 12.89 22.09 20.06 16.26  4.36] worst [50  5 49]
+shield-canyon-3 core thin % [ 0.268 32.865] flicker 11.22 ratio 0.936 mean core rim thin bg full bad% [ 3.28 12.7  21.45 20.05 16.22  4.34] worst [ 5 50 49]
+base-grove-2 11.12 2.715 6.916 8.331 3.589 17.57 21.891
+shield-grove-2 11.099 2.709 6.914 8.332 3.583 19.399 23.048
+base-grove-3 18.73 6.182 11.177 10.436 2.745 17.232 25.091
+shield-grove-3 18.714 6.176 11.156 10.436 2.744 18.4 25.234
+base-grove-2 core thin % [ 0.118 16.774] flicker 14.02 ratio 0.926 mean core rim thin bg full bad% [ 2.26 10.   15.27 15.56 12.53  3.86] worst [13  3 49]
+shield-grove-2 core thin % [ 0.113 14.43 ] flicker 14.02 ratio 0.926 mean core rim thin bg full bad% [ 2.26  9.94 14.09 15.55 12.47  3.84] worst [ 3 13 49]
+base-grove-3 core thin % [ 0.294 18.123] flicker 10.45 ratio 0.958 mean core rim thin bg full bad% [ 2.7  11.95 18.08 26.25 20.52  8.56] worst [ 2 79 82]
+shield-grove-3 core thin % [ 0.274 17.003] flicker 10.44 ratio 0.958 mean core rim thin bg full bad% [ 2.68 11.75 17.45 26.25 20.49  8.54] worst [83 79 82]
+base-hud-2 12.761 0.511 12.282 13.541 3.243 19.189 24.517
+shield-hud-2 12.752 0.504 12.281 13.541 3.244 20.943 26.322
+base-hud-3 23.808 5.712 22.419 24.54 3.139 17.966 24.7
+shield-hud-3 23.783 5.696 22.418 24.541 3.135 19.51 27.158
+base-sight-2 0.692 0.0 1.258 4.142 0.233 10.045 11.266
+shield-sight-2 0.692 0.0 1.258 4.142 0.233 10.096 10.914
+base-sight-3 0.882 0.0 1.685 4.545 0.221 6.73 11.777
+shield-sight-3 0.882 0.0 1.685 4.545 0.221 5.621 10.504
+base-slats-2 6.42 0.275 6.543 8.922 1.232 17.699 20.757
+shield-slats-2 6.41 0.271 6.523 8.924 1.231 17.474 20.492
+base-slats-3 8.281 0.603 8.452 11.971 1.286 15.4 20.453
+shield-slats-3 8.202 0.576 8.302 11.972 1.274 18.095 25.278
+base-tower-2 2.925 0.337 11.893 4.266 1.065 12.304 14.644
+shield-tower-2 2.878 0.33 11.882 4.241 0.798 13.625 16.006
+base-tower-3 3.395 0.436 11.268 5.417 1.05 10.578 17.756
+shield-tower-3 3.337 0.437 11.257 5.388 0.842 11.002 17.288
+base-skyline-2 4.051 0.348 14.371 5.875 1.278 11.732 14.15
+shield-skyline-2 4.048 0.346 14.371 5.839 1.153 12.022 15.064
+base-skyline-3 4.584 0.476 14.934 7.065 1.06 9.947 17.873
+shield-skyline-3 4.579 0.475 14.932 7.048 1.022 10.624 16.687

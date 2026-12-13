@@ -1,10 +1,10 @@
 # Build and install LiteView
 
-[English overview](../README.md) · [Обзор на русском](../README.ru.md) · [Source benchmark](../experiments/canopy/README.md)
+[English overview](../README.md) · [Обзор на русском](../README.ru.md) · [Source benchmark](../experiments/steady/README.md)
 
 ## Verify the download
 
-Download [SHA256SUMS.txt](https://github.com/Ynwateam/LiteView/releases/download/v3.0.0-motion/SHA256SUMS.txt) and the [disk image](https://github.com/Ynwateam/LiteView/releases/download/v3.0.0-motion/LiteView-v3.0.0-motion-macOS-arm64.dmg) into the same folder. Run this command in that folder. It checks just the disk image, so the videos are optional.
+Download [SHA256SUMS.txt](https://github.com/Ynwateam/LiteView/releases/download/v3.0.0-steady/SHA256SUMS.txt) and the [disk image](https://github.com/Ynwateam/LiteView/releases/download/v3.0.0-steady/LiteView-v3.0.0-steady-macOS-arm64.dmg) into the same folder. Run this command in that folder. It checks just the disk image, so the videos are optional.
 
 Скачайте файл контрольных сумм и образ в одну папку. Выполните команду в этой папке. Ожидается результат `OK`. Для проверки обоих роликов замените `dmg` на `mp4`.
 
@@ -16,11 +16,11 @@ The preview is ad hoc signed. A matching checksum confirms the published bytes. 
 
 ## Apple Silicon client
 
-Install Xcode Command Line Tools and Homebrew. The project targets macOS 13, but the libusb build in the Motion DMG targets macOS 26. Use macOS 26 or newer for that DMG. Older systems have not been verified with this preview.
+Install Xcode Command Line Tools and Homebrew. The project targets macOS 13, but the libusb build in the Steady DMG targets macOS 26. Use macOS 26 or newer for that DMG. Older systems have not been verified with this preview.
 
 ```bash
 brew install libusb ffmpeg
-git clone --branch v3.0.0-motion https://github.com/Ynwateam/LiteView.git
+git clone --branch v3.0.0-steady https://github.com/Ynwateam/LiteView.git
 cd LiteView
 ./build.sh
 codesign --verify --deep --strict build/LiteView.app
@@ -34,7 +34,7 @@ To create the standalone Mac disk image run `./tools/package_canopy.sh`. It buil
 
 ## Switch components
 
-Use the [v1.2.1 Switch kit](https://github.com/Ynwateam/LiteView/releases/tag/v1.2.1) unless you are developing the Switch components. The Canopy preview changes no console code, IPC definitions or shared report headers.
+Use the [v1.2.1 Switch kit](https://github.com/Ynwateam/LiteView/releases/tag/v1.2.1) unless you are developing the Switch components. The Steady preview changes no console code, IPC definitions or shared report headers.
 
 For a local build install devkitPro with devkitA64 and libnx. Prepare an isolated copy of the Atmosphère 1.11.2 source tree for the VI module. Read [VI build notes](../vi/README.txt) before running the preparation script.
 
